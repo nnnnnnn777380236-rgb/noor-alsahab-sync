@@ -1,0 +1,1 @@
+`{"name":"noor-alsahab-sync","version":"1.0.2","private":true,"scripts":{"start":"node noor-alsahab-sync-server.js"},"engines":{"node":">=18"}}`
