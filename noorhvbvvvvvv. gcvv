@@ -1,9 +1,4 @@
-#!/usr/bin/env node
-/*
- * مغاسل نور السحاب — سيرفر المزامنة والتحكم الكامل
- * Noor Al Sahab sync server (single file, no external dependencies, Node >= 16)
- *
- * Run:  ADMIN_KEY=ضع_مفتاحاً_سرياً_طويلاً node noor-alsahab-sync-server.js
+
  * Env:  PORT (default 3000)
  *       ADMIN_KEY (required for manager endpoints; keep it secret, main app only)
  *       DATA_FILE (default ./noor-alsahab-data.json)
