@@ -28,7 +28,7 @@ const ADMIN_KEY = String(process.env.ADMIN_KEY || '').trim();
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'noor-alsahab-data.json');
 const WA_VERIFY_TOKEN = String(process.env.WA_VERIFY_TOKEN || '').trim();
 const SHOP_NAME = process.env.SHOP_NAME || 'مغاسل نور السحاب';
-const MAX_BODY = 512 * 1024;
+const MAX_BODY = 3 * 1024 * 1024; // photo + voice notes (base64, size-checked per field)
 
 let db = load();
 function load() {
@@ -40,11 +40,12 @@ function load() {
       d.customers = d.customers || {};
       d.orders = Array.isArray(d.orders) ? d.orders : [];
       d.messages = Array.isArray(d.messages) ? d.messages : [];
-      d.seq = d.seq || 1;
+      d.driverLocations = (d.driverLocations && typeof d.driverLocations === 'object') ? d.driverLocations : {};
+      d.seq = d.seq || 1; d.bagSeq = d.bagSeq || 25;
       return d;
     }
   } catch (e) { /* first run */ }
-  return { config: null, configVersion: 0, customers: {}, orders: [], messages: [], seq: 1 };
+  return { config: null, configVersion: 0, customers: {}, orders: [], messages: [], driverLocations: {}, seq: 1, bagSeq: 25 };
 }
 let saveTimer = null;
 function save() {
@@ -177,7 +178,8 @@ function customerAuth(req, body) {
   return getOrCreateCustomer(phone, body && body.name, body && body.code);
 }
 
-const ORDER_STATUSES = ['بانتظار تأكيد المغسلة', 'جديد', 'قيد الغسيل', 'انتهى الغسيل', 'انتهى الكوي', 'جاهز', 'تم التسليم', 'ملغي'];
+const ORDER_STATUSES = ['بانتظار تأكيد المغسلة', 'استلم السائق', 'بانتظار تأكيد العدد', 'تم التعديل من الزبون', 'جديد', 'قيد الغسيل', 'انتهى الغسيل', 'قيد الكوي', 'انتهى الكوي', 'جاهز', 'في الطريق للتوصيل', 'تم التسليم', 'ملغي'];
+const TRACKING_STAGES = ['استلمت المغسلة', 'قيد الغسيل', 'انتهى الغسيل', 'قيد الكوي', 'جاهز', 'في الطريق للتوصيل', 'تم التسليم'];
 
 function creditEarnOnDelivered(order) {
   if (order.pointsCredited) return;
@@ -197,6 +199,117 @@ function refundRedeemOnCancel(order) {
   const c = db.customers[order.phone];
   if (c) addPoints(c, order.redeemPoints, 'redeem_refund', 'إرجاع نقاط طلب ملغي ' + order.no, order.id);
   order.redeemRefunded = true;
+}
+
+
+/* ---------- fast photo + QR bag system ---------- */
+function cleanLines(lines) {
+  return (Array.isArray(lines) ? lines.slice(0, 100) : []).map(l => ({
+    piece: str(l.piece || l.type, 80), img: str(l.img, 40),
+    service: str(l.service || 'normal', 30),
+    qty: Math.max(0, Math.min(999, Math.round(num(l.qty, 1)))),
+    price: Math.max(0, num(l.price))
+  })).filter(l => l.piece && l.qty > 0);
+}
+function linesTotal(lines) { return Math.round(lines.reduce((s, l) => s + l.qty * l.price, 0) * 100) / 100; }
+function validPhoto(v) {
+  if (!v) return '';
+  const s = String(v);
+  if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s)) return null;
+  if (s.length > 1600000) return null;
+  return s;
+}
+function validVoice(v) {
+  if (!v) return '';
+  const s = String(v);
+  if (!/^data:audio\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/i.test(s)) return null;
+  if (s.length > 1200000) return null;
+  return s;
+}
+function escHtml(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+function confirmUrl(req, order) {
+  const host = req.headers['x-forwarded-host'] || req.headers.host || '';
+  const proto = req.headers['x-forwarded-proto'] || 'https';
+  return (host ? proto + '://' + host : '') + '/confirm/' + order.confirmToken;
+}
+function applyConfirmation(order, action, linesIn, voiceIn) {
+  const voice = validVoice(voiceIn);
+  if (voice === null) return { error: 'الملف الصوتي كبير أو غير صالح' };
+  order.confirmation = order.confirmation || {};
+  if (voice) { order.confirmation.voiceNote = voice; order.confirmation.voiceAt = new Date().toISOString(); }
+  if (action === 'voice') {
+    order.confirmation.voiceOnly = true;
+    order.updatedAt = new Date().toISOString();
+    return { ok: true };
+  }
+  if (action === 'edit') {
+    const lines = cleanLines(linesIn);
+    if (!lines.length) return { error: 'التعديل بدون قطع' };
+    order.lines = lines;
+    order.subtotal = linesTotal(lines);
+    order.total = Math.max(0, Math.round((order.subtotal + num(order.fee) - num(order.discount)) * 100) / 100);
+    order.confirmation.status = 'edited';
+    order.confirmation.editedLines = lines;
+    order.confirmation.pieces = lines.reduce((x, l) => x + l.qty, 0);
+    if (order.status === 'بانتظار تأكيد العدد' || order.source === 'driver-pickup') {
+      order.status = 'تم التعديل من الزبون'; order.trackingStage = 'استلمت المغسلة';
+    }
+  } else {
+    order.confirmation.status = 'confirmed';
+    if (order.status === 'بانتظار تأكيد العدد' || order.source === 'driver-pickup') {
+      order.status = 'جديد'; order.trackingStage = 'استلمت المغسلة';
+    }
+  }
+  order.confirmation.respondedAt = new Date().toISOString();
+  order.statusHistory = order.statusHistory || [];
+  order.statusHistory.push({ status: order.status, trackingStage: order.trackingStage, ts: order.confirmation.respondedAt });
+  order.updatedAt = order.confirmation.respondedAt;
+  return { ok: true };
+}
+function confirmPageHtml(order) {
+  const conf = order.confirmation || {};
+  const lines = order.lines || [];
+  const pieces = lines.reduce((s, l) => s + (+l.qty || 0), 0);
+  const done = conf.status === 'confirmed' || conf.status === 'edited';
+  const rows = lines.map((l, i) =>
+    '<div class="row"><span>' + escHtml(l.piece) + '</span>' +
+    '<span class="qty"><button onclick="chg(' + i + ',-1)">−</button><b id="q' + i + '">' + (+l.qty || 0) + '</b>' +
+    '<button onclick="chg(' + i + ',1)">+</button></span>' +
+    '<span>' + ((+l.qty || 0) * (+l.price || 0)) + ' ر.س</span></div>').join('');
+  return '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>تأكيد طلبك — ' + escHtml(SHOP_NAME) + '</title><style>' +
+    'body{font-family:system-ui,Tahoma,sans-serif;background:#eef6ff;margin:0;padding:16px;color:#123}' +
+    '.card{max-width:520px;margin:auto;background:#fff;border-radius:20px;padding:18px;box-shadow:0 8px 30px rgba(0,60,120,.15)}' +
+    'h1{font-size:22px;margin:4px 0}img{width:100%;border-radius:16px;margin:10px 0}' +
+    '.row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid #e5edf5;font-size:17px}' +
+    '.qty button{width:38px;height:38px;font-size:20px;border-radius:10px;border:1px solid #bcd;background:#f2f8ff}' +
+    '.qty b{display:inline-block;min-width:30px;text-align:center}' +
+    '.big{display:flex;gap:10px;margin-top:16px}.big button{flex:1;padding:16px;font-size:19px;font-weight:800;border:0;border-radius:14px}' +
+    '.ok{background:#16a34a;color:#fff}.edit{background:#f59e0b;color:#fff}' +
+    '.total{font-size:20px;font-weight:900;text-align:center;margin:14px 0}.msg{text-align:center;font-weight:700;margin-top:12px}' +
+    '</style></head><body><div class="card"><h1>🧺 ' + escHtml(SHOP_NAME) + '</h1>' +
+    '<div>طلبك <b>#' + escHtml(order.no) + '</b>' + (order.bagCode ? ' • كيس <b>' + escHtml(order.bagCode) + '</b>' : '') + '</div>' +
+    (order.photo ? '<img src="' + order.photo + '" alt="صورة ملابسك">' : '') +
+    (lines.length
+      ? '<div class="total">' + pieces + ' قطعة = ' + escHtml(order.total) + ' ر.س</div>' + rows +
+        (done
+          ? '<div class="msg">✅ تم استلام ' + (conf.status === 'edited' ? 'تعديلك' : 'تأكيدك') + '، شكراً لك</div>'
+          : '<div class="big"><button class="ok" onclick="send(\'confirm\')">تأكيد ✅</button>' +
+            '<button class="edit" onclick="send(\'edit\')">تعديل ✏️</button></div>' +
+            '<div class="msg" id="msg">إذا العدد صحيح اضغط تأكيد، وإذا فيه غلط عدّل الأعداد ثم اضغط تعديل</div>')
+      : '<div class="msg">📦 استلمنا كيسك، بنعدّ الملابس في المغسلة ونرسل لك العدد بعد قليل</div>') +
+    '</div><script>var lines=' + JSON.stringify(lines).replace(/</g, '\\u003c') + ';' +
+    'function chg(i,d){lines[i].qty=Math.max(0,(+lines[i].qty||0)+d);document.getElementById("q"+i).textContent=lines[i].qty}' +
+    'function send(a){document.getElementById("msg").textContent="جارٍ الإرسال…";' +
+    'fetch(location.pathname.replace("/confirm/","/api/confirm/"),{method:"POST",headers:{"Content-Type":"application/json"},' +
+    'body:JSON.stringify({action:a,lines:lines})}).then(function(r){return r.json()}).then(function(d){' +
+    'document.getElementById("msg").textContent=d.ok?(a==="edit"?"✅ وصل تعديلك للمغسلة":"✅ تم تأكيد طلبك، شكراً لك"):(d.error||"صار خطأ، حاول مرة ثانية");' +
+    'if(d.ok)setTimeout(function(){location.reload()},1200)}).catch(function(){' +
+    'document.getElementById("msg").textContent="تعذر الاتصال، تأكد من الإنترنت وحاول مرة ثانية"})}' +
+    '</' + 'script></body></html>';
 }
 
 const server = http.createServer(async (req, res) => {
@@ -256,7 +369,28 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true });
     }
 
+
+    /* customer confirmation link (no login, token per order) */
+    const confirmPageMatch = p.match(/^\/confirm\/([A-Za-z0-9_-]{16,80})$/);
+    if (confirmPageMatch && req.method === 'GET') {
+      const order = db.orders.find(o => o.confirmToken && o.confirmToken === confirmPageMatch[1]);
+      res.writeHead(order ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(order ? confirmPageHtml(order)
+        : '<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><body style="font-family:system-ui;text-align:center;padding:40px"><h2>الرابط غير صالح أو انتهى</h2><p>تواصل مع المغسلة واتساب</p></body></html>');
+    }
+
     const body = (req.method === 'GET') ? {} : await readBody(req);
+
+
+    const confirmApiMatch = p.match(/^\/api\/confirm\/([A-Za-z0-9_-]{16,80})$/);
+    if (confirmApiMatch && req.method === 'POST') {
+      const order = db.orders.find(o => o.confirmToken && o.confirmToken === confirmApiMatch[1]);
+      if (!order) return send(res, 404, { ok: false, error: 'الرابط غير صالح' });
+      const r = applyConfirmation(order, body.action === 'edit' ? 'edit' : 'confirm', body.lines, body.voiceNote);
+      if (r.error) return send(res, 400, { ok: false, error: r.error });
+      saveNow();
+      return send(res, 200, { ok: true, order });
+    }
 
     /* ---------- customer register / identify (phone only, no PIN) ---------- */
     if (p === '/api/customer/auth' && req.method === 'POST') {
@@ -319,7 +453,7 @@ const server = http.createServer(async (req, res) => {
           area: str(body.area, 60), address: str(body.address, 300),
           coords: str(body.coords, 60), locLink: str(body.locLink, 500),
           appt: str(body.appt, 40), notes: str(body.notes, 500),
-          status: 'بانتظار تأكيد المغسلة', managerNote: '',
+          status: 'بانتظار تأكيد المغسلة', trackingStage: '', estimatedReadyAt: '', managerNote: '',
           pointsEarned: 0, pointsBonus: 0, pointsCredited: false, redeemRefunded: false,
           createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
           statusHistory: [{ status: 'بانتظار تأكيد المغسلة', ts: new Date().toISOString() }]
@@ -329,6 +463,17 @@ const server = http.createServer(async (req, res) => {
         if (db.orders.length > 5000) db.orders = db.orders.slice(-5000);
         saveNow();
         return send(res, 201, { ok: true, order, customer: publicCustomer(c) });
+      }
+
+      const custConfirmMatch = p.match(/^\/api\/customer\/orders\/([\w-]+)\/confirm$/);
+      if (custConfirmMatch && req.method === 'POST') {
+        const order = db.orders.find(o => o.id === custConfirmMatch[1] && o.phone === c.phone);
+        if (!order) return send(res, 404, { ok: false, error: 'الطلب غير موجود' });
+        const action = ['confirm', 'edit', 'voice'].includes(body.action) ? body.action : 'confirm';
+        const r = applyConfirmation(order, action, body.lines, body.voiceNote);
+        if (r.error) return send(res, 400, { ok: false, error: r.error });
+        saveNow();
+        return send(res, 200, { ok: true, order });
       }
       return send(res, 404, { ok: false, error: 'مسار غير معروف' });
     }
@@ -348,6 +493,116 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/api/admin/config' && req.method === 'GET') {
         return send(res, 200, { ok: true, version: db.configVersion, config: db.config });
+      }
+
+      if (p === '/api/admin/pickups' && req.method === 'GET') {
+        const list = db.orders.filter(o => o.bagCode || o.source === 'driver-pickup' || o.source === 'order-confirm' || (o.confirmation && o.confirmation.status))
+          .slice(-200).reverse();
+        return send(res, 200, { ok: true, pickups: list });
+      }
+      if (p === '/api/admin/pickups' && req.method === 'POST') {
+        const phone = normPhone(body.phone);
+        if (!validPhone(phone)) return send(res, 400, { ok: false, error: 'رقم جوال العميل غير صحيح' });
+        const photo = validPhoto(body.photo);
+        if (photo === null) return send(res, 400, { ok: false, error: 'الصورة كبيرة أو غير صالحة — صوّر من جديد' });
+        let bagCode = str(body.bagCode, 30).trim().toUpperCase();
+        if (!bagCode) { do { bagCode = 'A-' + (db.bagSeq++); } while (db.orders.some(o => o.bagCode === bagCode && o.status !== 'تم التسليم' && o.status !== 'ملغي')); }
+        const dup = db.orders.find(o => o.bagCode === bagCode && o.status !== 'تم التسليم' && o.status !== 'ملغي');
+        if (dup && dup.id !== body.existingOrderId) return send(res, 409, { ok: false, error: 'الكيس ' + bagCode + ' مستخدم في طلب شغال — تأكد من الرقم', order: dup });
+        const c = getOrCreateCustomer(phone, body.name, body.code);
+        if (body.name) c.name = str(body.name, 80);
+        let order = body.existingOrderId ? db.orders.find(o => o.id === body.existingOrderId) : null;
+        if (!order) {
+          order = {
+            id: id('ord'), no: 'S' + (db.seq++), source: 'driver-pickup',
+            phone, name: str(body.name || c.name, 80), code: str(body.code || c.code, 30),
+            lines: [], subtotal: 0, fee: Math.max(0, num(body.fee)), totalBeforeDiscount: 0,
+            redeemPoints: 0, discount: 0, total: 0,
+            pickup: true, delivery: body.delivery !== false, expressDelivery: false,
+            area: str(body.area, 60), address: str(body.address, 300),
+            coords: str(body.coords, 60), locLink: str(body.locLink, 500),
+            appt: '', notes: str(body.notes, 500),
+            pointsEarned: 0, pointsBonus: 0, pointsCredited: false, redeemRefunded: false,
+            createdAt: new Date().toISOString(), statusHistory: []
+          };
+          db.orders.push(order);
+        }
+        order.bagCode = bagCode;
+        if (photo) order.photo = photo;
+        order.driverName = str(body.driverName, 80);
+        order.pickupAt = new Date().toISOString();
+        order.status = 'استلم السائق';
+        order.trackingStage = 'استلمت المغسلة';
+        if (!order.confirmToken) order.confirmToken = crypto.randomBytes(18).toString('hex');
+        order.confirmation = order.confirmation || { status: 'waiting_count' };
+        if (!order.confirmation.status) order.confirmation.status = 'waiting_count';
+        order.statusHistory = order.statusHistory || [];
+        order.statusHistory.push({ status: 'استلم السائق', trackingStage: 'استلمت المغسلة', ts: order.pickupAt });
+        order.updatedAt = order.pickupAt;
+        if (db.orders.length > 5000) db.orders = db.orders.slice(-5000);
+        saveNow();
+        return send(res, 201, { ok: true, order, confirmUrl: confirmUrl(req, order) });
+      }
+      if (p === '/api/admin/orders/confirm-count' && req.method === 'POST') {
+        const phone = normPhone(body.phone);
+        if (!validPhone(phone)) return send(res, 400, { ok: false, error: 'رقم جوال العميل غير صحيح' });
+        const lines = cleanLines(body.lines);
+        if (!lines.length) return send(res, 400, { ok: false, error: 'عدّ القطع أولاً' });
+        const c = getOrCreateCustomer(phone, body.name, body.code);
+        if (body.name) c.name = str(body.name, 80);
+        let order = (body.existingOrderId && db.orders.find(o => o.id === body.existingOrderId)) ||
+          (body.localOrderId && db.orders.find(o => o.localOrderId === str(body.localOrderId, 80))) || null;
+        if (!order) {
+          order = { id: id('ord'), no: str(body.orderNo, 30) || ('S' + (db.seq++)), source: 'order-confirm',
+            phone, name: str(body.name || c.name, 80), code: str(body.code || c.code, 30),
+            lines: [], fee: 0, redeemPoints: 0, discount: 0,
+            pickup: false, delivery: false, expressDelivery: false, area: '', address: '', coords: '', locLink: '', appt: '', notes: '',
+            status: str(body.status, 60) || 'قيد الغسيل', trackingStage: str(body.trackingStage, 60),
+            pointsEarned: 0, pointsBonus: 0, pointsCredited: false, redeemRefunded: false,
+            createdAt: new Date().toISOString(), statusHistory: [] };
+          db.orders.push(order);
+        }
+        order.localOrderId = str(body.localOrderId, 80) || order.localOrderId || '';
+        order.phone = phone; if (body.name) order.name = str(body.name, 80);
+        order.lines = lines;
+        order.subtotal = linesTotal(lines);
+        if (body.fee != null) order.fee = Math.max(0, num(body.fee));
+        order.totalBeforeDiscount = Math.round((order.subtotal + num(order.fee)) * 100) / 100;
+        order.total = Math.max(0, Math.round((order.totalBeforeDiscount - num(order.discount)) * 100) / 100);
+        if (!order.confirmToken) order.confirmToken = crypto.randomBytes(18).toString('hex');
+        order.confirmation = Object.assign({}, order.confirmation, { status: 'pending',
+          pieces: lines.reduce((x, l) => x + l.qty, 0), sentAt: new Date().toISOString(), respondedAt: '' });
+        order.statusHistory = order.statusHistory || [];
+        order.statusHistory.push({ status: order.status, trackingStage: order.trackingStage, ts: order.confirmation.sentAt, note: 'أُرسل تأكيد عدد القطع' });
+        order.updatedAt = order.confirmation.sentAt;
+        if (db.orders.length > 5000) db.orders = db.orders.slice(-5000);
+        saveNow();
+        return send(res, 200, { ok: true, order, confirmUrl: confirmUrl(req, order) });
+      }
+      const countMatch = p.match(/^\/api\/admin\/pickups\/([\w-]+)\/count$/);
+      if (countMatch && req.method === 'POST') {
+        const order = db.orders.find(o => o.id === countMatch[1] ||
+          (o.bagCode && o.bagCode === String(countMatch[1]).toUpperCase() && o.status !== 'تم التسليم' && o.status !== 'ملغي'));
+        if (!order) return send(res, 404, { ok: false, error: 'الكيس غير موجود — تأكد من رقم الكيس' });
+        const lines = cleanLines(body.lines);
+        if (!lines.length) return send(res, 400, { ok: false, error: 'عدّ القطع أولاً' });
+        order.lines = lines;
+        order.subtotal = linesTotal(lines);
+        if (body.fee != null) order.fee = Math.max(0, num(body.fee));
+        order.totalBeforeDiscount = Math.round((order.subtotal + num(order.fee)) * 100) / 100;
+        order.total = Math.max(0, Math.round((order.totalBeforeDiscount - num(order.discount)) * 100) / 100);
+        if (!order.confirmToken) order.confirmToken = crypto.randomBytes(18).toString('hex');
+        order.confirmation = Object.assign({}, order.confirmation, {
+          status: 'pending', pieces: lines.reduce((s, l) => s + l.qty, 0),
+          sentAt: new Date().toISOString(), respondedAt: ''
+        });
+        order.status = 'بانتظار تأكيد العدد';
+        order.trackingStage = 'استلمت المغسلة';
+        order.statusHistory = order.statusHistory || [];
+        order.statusHistory.push({ status: order.status, trackingStage: order.trackingStage, ts: order.confirmation.sentAt });
+        order.updatedAt = order.confirmation.sentAt;
+        saveNow();
+        return send(res, 200, { ok: true, order, confirmUrl: confirmUrl(req, order) });
       }
       if (p === '/api/admin/orders' && req.method === 'GET') {
         const since = url.searchParams.get('since') || '';
@@ -371,6 +626,19 @@ const server = http.createServer(async (req, res) => {
             if (body.status === 'ملغي') refundRedeemOnCancel(order);
           }
         }
+        if (body.trackingStage != null && TRACKING_STAGES.includes(body.trackingStage)) {
+          if (order.trackingStage !== body.trackingStage) {
+            order.trackingStage = body.trackingStage;
+            order.statusHistory = order.statusHistory || [];
+            order.statusHistory.push({ status: order.status, trackingStage: body.trackingStage, ts: new Date().toISOString() });
+          }
+        }
+        if (body.estimatedReadyAt != null) order.estimatedReadyAt = str(body.estimatedReadyAt, 40);
+        if (body.driverLocation && typeof body.driverLocation === 'object') {
+          const dl = body.driverLocation;
+          order.driverLocation = { lat: num(dl.lat), lng: num(dl.lng), ts: str(dl.ts, 40) || new Date().toISOString(),
+            driverName: str(dl.driverName, 80), sharing: !!dl.sharing };
+        }
         if (body.managerNote != null) order.managerNote = str(body.managerNote, 300);
         if (body.paid != null) order.paid = Math.max(0, num(body.paid));
         if (body.mainOrderNum != null) order.mainOrderNum = str(body.mainOrderNum, 30);
@@ -378,6 +646,19 @@ const server = http.createServer(async (req, res) => {
         saveNow();
         const c = db.customers[order.phone];
         return send(res, 200, { ok: true, order, customer: c ? publicCustomer(c) : null });
+      }
+      if (p === '/api/admin/driver-location' && req.method === 'POST') {
+        const loc = { driverId: str(body.driverId, 60), driverName: str(body.driverName, 80),
+          lat: num(body.lat), lng: num(body.lng), sharing: !!body.sharing,
+          orderId: str(body.orderId, 60), ts: new Date().toISOString() };
+        if (loc.driverId) db.driverLocations[loc.driverId] = loc;
+        if (loc.orderId) { const ord = db.orders.find(o => o.id === loc.orderId);
+          if (ord) { ord.driverLocation = { lat: loc.lat, lng: loc.lng, ts: loc.ts, driverName: loc.driverName, sharing: loc.sharing }; ord.updatedAt = loc.ts; } }
+        saveNow();
+        return send(res, 200, { ok: true, location: loc });
+      }
+      if (p === '/api/admin/driver-locations' && req.method === 'GET') {
+        return send(res, 200, { ok: true, locations: Object.values(db.driverLocations || {}) });
       }
       if (p === '/api/admin/customers' && req.method === 'GET') {
         const list = Object.values(db.customers).map(publicCustomer)
