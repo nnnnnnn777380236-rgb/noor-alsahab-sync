@@ -556,6 +556,13 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
       return res.end(req.method === 'HEAD' ? '' : downloadPageHtml());
     }
+    if ((p === '/api/version' || p === '/api/main-version') && req.method === 'GET') {
+      return send(res, 200, { ok: true, app: 'main', version: MAIN_DATA ? MAIN_DATA.version : null,
+        versionCode: MAIN_DATA ? (MAIN_DATA.versionCode || null) : null,
+        size: MAIN_DATA ? MAIN_DATA.size : null, sha256: MAIN_DATA ? MAIN_DATA.sha256 : null,
+        downloadUrl: '/download/main.apk', pageUrl: '/main',
+        notes: MAIN_DATA ? (MAIN_DATA.notes || '') : '' });
+    }
     if ((p === '/main' || p === '/download/main') && (req.method === 'GET' || req.method === 'HEAD')) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
       return res.end(req.method === 'HEAD' ? '' : mainPageHtml());
