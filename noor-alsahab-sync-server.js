@@ -42,70 +42,58 @@ const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'noor-alsahab-da
  * URLs and tokens never contain whitespace or quotes, so stripping both
  * is always safe. Anything still unusable disables remote storage
  * (local fallback) instead of crashing the server. */
-function parseEnvAssignments(raw) {
-  const text = String(raw || '');
-  const found = {};
-  const re = /(UPSTASH_REDIS_REST_URL|UPSTASH_REDIS_REST_TOKEN)\s*=/g;
-  const marks = [];
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    marks.push({ key: m[1], valueStart: re.lastIndex, markStart: m.index });
+function squashPaste(raw) {
+  // Remove whitespace (incl. line wraps inside https://, the host and the
+  // token from a translated console paste) and invisible bidi/zero-width
+  // marks, but keep quotes: they are the delimiters that stop extraction
+  // from running into the next assignment. Never concatenate values.
+  return String(raw == null ? '' : raw)
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g, '')
+    .replace(/\s+/g, '');
+}
+function extractUpstashUrl(combined) {
+  const squashed = squashPaste(combined);
+  // Stop exactly at ".upstash.io" so a following TOKEN=... assignment
+  // can never be glued onto the host.
+  // The dot before "upstash" may be lost when the console wraps the
+  // host over lines, so it is optional and the host is rebuilt.
+  let m = squashed.match(/(?:https?|htps):\/\/([A-Za-z0-9-]+)\.?upstash\.io/i)
+    || squashed.match(/UPSTASH_REDIS_REST_URL="?(?:https?:\/\/)?([A-Za-z0-9-]+)\.?upstash\.io/i);
+  if (!m) return '';
+  const v = 'https://' + m[1].replace(/-+$/, '') + '.upstash.io';
+  try { return new URL(v).origin; } catch (e) { return ''; }
+}
+function extractUpstashToken(combined) {
+  const squashed = squashPaste(combined);
+  // Token after TOKEN=, stopping at the closing quote or the next
+  // assignment, even if the paste wrapped it over lines/spaces.
+  let m = squashed.match(/UPSTASH_REDIS_REST_TOKEN="?([A-Za-z0-9._\-+/=]+?)(?:"|UPSTASH_REDIS_REST_|$)/i);
+  let v = m ? m[1] : '';
+  if (!v) {
+    m = squashed.match(/Bearer([A-Za-z0-9._\-+/=]{20,})/i);
+    v = m ? m[1] : '';
   }
-  marks.forEach((mark, i) => {
-    if (mark.key in found) return;
-    const end = i + 1 < marks.length ? marks[i + 1].markStart : text.length;
-    let v = text.slice(mark.valueStart, end).trim();
-    const quote = v[0];
-    if (quote === '"' || quote === "'" || quote === '`') {
-      const close = v.indexOf(quote, 1);
-      if (close > 0) v = v.slice(0, close + 1);
-    }
-    found[mark.key] = v;
-  });
-  return found;
-}
-function cleanEnvValue(raw) {
-  let v = String(raw == null ? '' : raw).trim();
-  v = v.replace(/^export\s+/i, '');
-  v = v.replace(/^Bearer\s+/i, '');
-  // Drop all whitespace (spaces, newlines, tabs) anywhere in the value,
-  // then any quotes left around or inside the edges.
-  v = v.replace(/\s+/g, '');
   v = v.replace(/^["'`]+/, '').replace(/["'`,;]+$/, '');
-  v = v.replace(/^["'`]+/, '').replace(/["'`,;]+$/, '');
-  return v;
+  return /^[A-Za-z0-9._\-+/=]{20,}$/.test(v) ? v : '';
 }
-function cleanUpstashUrl(raw) {
-  let v = cleanEnvValue(raw);
-  const m = v.match(/https?:\/\/[^\s"'`]+/i);
-  if (m) v = m[0];
-  v = v.replace(/["'`,;)\]]+$/, '').replace(/\/+$/, '');
-  try {
-    const u = new URL(v);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
-    return (u.origin + (u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '')));
-  } catch (e) { return ''; }
-}
-function cleanUpstashToken(raw) {
-  const v = cleanEnvValue(raw);
-  // A token usable in an Authorization header: no spaces, quotes or
-  // control characters. Anything else means the paste is not a token.
-  return /^[A-Za-z0-9._\-+/=]+$/.test(v) ? v : '';
+function cleanBareToken(raw) {
+  const v = squashPaste(raw).replace(/^Bearer/i, '')
+    .replace(/^["'`]+/, '').replace(/["'`,;]+$/, '');
+  if (/UPSTASH_REDIS_REST_|https?:\/\//i.test(v)) return '';
+  return /^[A-Za-z0-9._\-+/=]{20,}$/.test(v) ? v : '';
 }
 const rawUpstashUrl = process.env.UPSTASH_REDIS_REST_URL || '';
 const rawUpstashToken = process.env.UPSTASH_REDIS_REST_TOKEN || '';
-const pastedAssignments = Object.assign(
-  parseEnvAssignments(rawUpstashToken), parseEnvAssignments(rawUpstashUrl));
-let UPSTASH_URL = cleanUpstashUrl(
-  pastedAssignments.UPSTASH_REDIS_REST_URL != null
-    ? pastedAssignments.UPSTASH_REDIS_REST_URL : rawUpstashUrl);
-let UPSTASH_TOKEN = cleanUpstashToken(
-  pastedAssignments.UPSTASH_REDIS_REST_TOKEN != null
-    ? pastedAssignments.UPSTASH_REDIS_REST_TOKEN : rawUpstashToken);
-if (!UPSTASH_URL && !UPSTASH_TOKEN) {
-  // URL and token swapped between the two boxes.
-  UPSTASH_URL = cleanUpstashUrl(rawUpstashToken);
-  UPSTASH_TOKEN = cleanUpstashToken(rawUpstashUrl);
+const combinedUpstashPaste = rawUpstashUrl + '\n' + rawUpstashToken;
+let UPSTASH_URL = extractUpstashUrl(combinedUpstashPaste);
+let UPSTASH_TOKEN = extractUpstashToken(combinedUpstashPaste)
+  || cleanBareToken(rawUpstashToken) || cleanBareToken(rawUpstashUrl);
+function redactSecrets(text) {
+  let t = String(text == null ? '' : text);
+  if (UPSTASH_TOKEN) t = t.split(UPSTASH_TOKEN).join('[redacted]');
+  // Any long token-like run (e.g. glued into a hostname in a DNS error).
+  t = t.replace(/[A-Za-z0-9._\-+/=]{32,}/g, '[redacted]');
+  return t;
 }
 const DATA_KEY = String(process.env.DATA_KEY || 'noor-alsahab:db:v1').trim();
 /* Mutable: a failed remote load turns this off for the life of the
@@ -188,7 +176,7 @@ async function flushRemote() {
     remoteLastError = '';
   } catch (e) {
     remoteReady = false;
-    remoteLastError = e.message;
+    remoteLastError = redactSecrets(e.message);
     console.error('remote save failed:', e.message);
   } finally {
     remoteWriteInFlight = false;
@@ -966,7 +954,7 @@ async function start() {
        * Fixing the env values and redeploying re-enables it. */
       REMOTE_STORAGE = false;
       remoteReady = false;
-      remoteLastError = lastError.message;
+      remoteLastError = redactSecrets(lastError.message);
       console.error('Persistent storage could not be loaded (' + lastError.message +
         '); starting with local storage only, persistentStorage=false.');
     }
