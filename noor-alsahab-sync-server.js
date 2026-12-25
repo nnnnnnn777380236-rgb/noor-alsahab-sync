@@ -17,7 +17,10 @@
  * The main laundry app is the manager: it publishes config/prices/loyalty,
  * pulls customer orders, updates statuses and adjusts points.
  * The customer app pulls config, submits orders and reads its points/orders
- * using phone number only (no PIN / verification code — removed at owner request).
+ * using phone number only. One-time free reverse WhatsApp verification:
+ * server issues a 6-digit code, the customer sends it from their own
+ * WhatsApp to the laundry number, and the owner approves it in the main
+ * app after matching the code + sender number. No WhatsApp API / SMS.
  * Manager endpoints still require the secret ADMIN_KEY.
  */
 'use strict';
@@ -111,11 +114,12 @@ function normalizeDb(d) {
   d.orders = Array.isArray(d.orders) ? d.orders : [];
   d.messages = Array.isArray(d.messages) ? d.messages : [];
   d.driverLocations = (d.driverLocations && typeof d.driverLocations === 'object') ? d.driverLocations : {};
+  d.verifications = Array.isArray(d.verifications) ? d.verifications : [];
   d.seq = d.seq || 1; d.bagSeq = d.bagSeq || 25;
   return d;
 }
 function emptyDb() {
-  return { config: null, configVersion: 0, customers: {}, orders: [], messages: [], driverLocations: {}, seq: 1, bagSeq: 25 };
+  return { config: null, configVersion: 0, customers: {}, orders: [], messages: [], driverLocations: {}, verifications: [], seq: 1, bagSeq: 25 };
 }
 function load() {
   try {
@@ -255,6 +259,7 @@ function loyaltyCfg() {
 function publicCustomer(c) {
   return {
     phone: c.phone, name: c.name || '', code: c.code || '',
+    verified: !!c.verified, verifiedAt: c.verifiedAt || null,
     points: c.points || 0, lifetimePoints: c.lifetimePoints || 0,
     bonusGiven: !!c.bonusGiven,
     pointsHistory: (c.pointsHistory || []).slice(-50).reverse(),
@@ -271,6 +276,47 @@ function addPoints(c, delta, kind, reason, orderId) {
   if (c.pointsHistory.length > 500) c.pointsHistory = c.pointsHistory.slice(-500);
   c.updatedAt = new Date().toISOString();
   return delta;
+}
+
+
+/* ---------- one-time reverse WhatsApp verification (free, manual) ---------- */
+const VERIFY_TTL_MS = 30 * 60 * 1000;
+function pruneVerifications() {
+  const now = Date.now();
+  (db.verifications || []).forEach(v => {
+    if (v.status === 'pending' && v.expiresAt && new Date(v.expiresAt).getTime() <= now) {
+      v.status = 'expired'; v.updatedAt = new Date(now).toISOString();
+    }
+  });
+  if ((db.verifications || []).length > 1000) db.verifications = db.verifications.slice(-1000);
+}
+function publicVerification(v, withToken) {
+  if (!v) return null;
+  const out = {
+    id: v.id, phone: v.phone, name: v.name || '', code: v.code,
+    status: v.status, sent: !!v.sentAt, sentAt: v.sentAt || null,
+    createdAt: v.createdAt, expiresAt: v.expiresAt, updatedAt: v.updatedAt || v.createdAt,
+    approvedAt: v.approvedAt || null, rejectedAt: v.rejectedAt || null
+  };
+  if (withToken) out.token = v.token;
+  return out;
+}
+function latestVerification(phone) {
+  pruneVerifications();
+  const list = (db.verifications || []).filter(v => v.phone === phone);
+  return list.length ? list[list.length - 1] : null;
+}
+function verificationStatusPayload(phone, token, code) {
+  const c = db.customers[phone];
+  if (c && c.verified) return { ok: true, verified: true, status: 'approved', customer: publicCustomer(c) };
+  const v = latestVerification(phone);
+  if (!v) return { ok: true, verified: false, status: 'none' };
+  // Status needs the per-request token (or the 6-digit code) so a bare
+  // phone number cannot be used to probe someone else's request.
+  const tokenOk = token && v.token && timingEq(token, v.token);
+  const codeOk = code && String(code) === String(v.code);
+  if (!tokenOk && !codeOk) return { ok: true, verified: false, status: 'unverified' };
+  return { ok: true, verified: false, status: v.status, verification: publicVerification(v, false) };
 }
 
 /* ---------- rate limit (simple, per IP) ---------- */
@@ -323,7 +369,7 @@ function getOrCreateCustomer(phone, name, code) {
   if (!c) {
     c = db.customers[phone] = {
       phone, name: str(name, 80), code: str(code, 30),
-      points: 0, lifetimePoints: 0, bonusGiven: false, pointsHistory: [],
+      verified: false, verifiedAt: null, points: 0, lifetimePoints: 0, bonusGiven: false, pointsHistory: [],
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
     };
   }
@@ -497,7 +543,8 @@ h1{margin:6px 0 2px;font-size:30px;color:#0B6FB8}.sub{color:#567;margin:0 0 14px
 🧺 تعديل وإضافة الأصناف والأسعار<br>
 🗺️ تتبع مباشر لايف للموصلين<br>
 🤖 ذكاء اصطناعي وصوت وعدّ ملابس بالصورة<br>
-👥 اسم مستخدم وكلمة سر للموظفين والسائقين
+👥 اسم مستخدم وكلمة سر للموظفين والسائقين<br>
+✅ اعتماد تأكيد أرقام الزباين الجدد من الطلبات الواردة
 </div>
 <div class="steps"><b>طريقة التثبيت:</b><br>
 1) اضغط زر التحميل فوق<br>
@@ -531,13 +578,14 @@ h1{margin:6px 0 2px;font-size:30px;color:#0B6FB8}.sub{color:#567;margin:0 0 14px
 🎙️ اطلب بصوتك والذكاء يرد عليك صوت<br>
 👕 تتبع ملابسك مرحلة مرحلة ووين وصل الموصل<br>
 ⭐ نقاط ولاء: غسيل بـ100 ريال يجمع رصيد 10 ريال<br>
-📍 موقع بيتك يتحدد تلقائياً أول ما تدخل
+📍 موقع بيتك يتحدد تلقائياً أول ما تدخل<br>
+✅ تأكيد رقمك واتساب مرة واحدة بس، وبعدها تطلب على طول
 </div>
 <div class="steps"><b>طريقة التثبيت:</b><br>
 1) اضغط زر التحميل فوق<br>
 2) افتح الملف بعد ما ينزل واضغط «تثبيت»<br>
 3) إذا طلع تحذير: اضغط «مزيد من التفاصيل» ثم «التثبيت على أي حال»<br>
-4) افتح البرنامج وسجّل برقم جوالك بس واطلب على طول</div>
+4) افتح البرنامج واكتب اسمك ورقم جوالك، وأكّد رقمك برسالة واتساب مرة واحدة بس — وبعد اعتماد المغسلة تطلب على طول</div>
 <a class="wa" href="https://wa.me/966509443390">💬 تواصل واتساب مع المغسلة</a>
 </div></div></body></html>`;
 }
@@ -636,6 +684,7 @@ const server = http.createServer(async (req, res) => {
         persistentLastOkAt: remoteLastOkAt || null,
         persistentError: remoteLastError || null,
         orders: db.orders.length, customers: Object.keys(db.customers).length,
+        pendingVerifications: (db.verifications || []).filter(v => v.status === 'pending' && new Date(v.expiresAt).getTime() > Date.now()).length,
         time: new Date().toISOString()
       });
     }
@@ -702,6 +751,71 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, order });
     }
 
+
+    /* ---------- one-time reverse WhatsApp verification ---------- */
+    if (p === '/api/customer/verify/start' && req.method === 'POST') {
+      const phone = normPhone(body.phone);
+      const name = str(body.name, 80).trim();
+      if (!validPhone(phone)) return send(res, 400, { ok: false, error: 'رقم جوال غير صحيح' });
+      if (!name) return send(res, 400, { ok: false, error: 'اكتب اسمك أولاً' });
+      const existing = db.customers[phone];
+      if (existing && existing.verified) {
+        return send(res, 200, { ok: true, verified: true, alreadyVerified: true, status: 'approved', customer: publicCustomer(existing) });
+      }
+      pruneVerifications();
+      const now = Date.now();
+      const pending = (db.verifications || []).filter(v => v.phone === phone && v.status === 'pending').pop();
+      if (pending) {
+        pending.name = name; pending.updatedAt = new Date(now).toISOString();
+        const c0 = getOrCreateCustomer(phone, name, body.code);
+        if (name) c0.name = name;
+        saveNow();
+        return send(res, 200, { ok: true, verified: false, reused: true, status: 'pending',
+          code: pending.code, token: pending.token, expiresAt: pending.expiresAt,
+          whatsapp: '966509443390', verification: publicVerification(pending, true) });
+      }
+      const recent = (db.verifications || []).filter(v => v.phone === phone && now - new Date(v.createdAt).getTime() < 3600000);
+      if (recent.length >= 5) return send(res, 429, { ok: false, error: 'طلبت التأكيد مرات كثيرة — انتظر ساعة وحاول مرة ثانية، أو كلّم المغسلة واتساب' });
+      const c = getOrCreateCustomer(phone, name, body.code);
+      c.name = name;
+      const v = {
+        id: id('ver'), phone, name,
+        code: String(crypto.randomInt(100000, 1000000)),
+        token: crypto.randomBytes(24).toString('hex'),
+        status: 'pending', sentAt: null,
+        createdAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + VERIFY_TTL_MS).toISOString(),
+        updatedAt: new Date(now).toISOString(), approvedAt: null, rejectedAt: null
+      };
+      db.verifications.push(v);
+      pruneVerifications();
+      saveNow();
+      return send(res, 201, { ok: true, verified: false, status: 'pending',
+        code: v.code, token: v.token, expiresAt: v.expiresAt,
+        whatsapp: '966509443390', verification: publicVerification(v, true), customer: publicCustomer(c) });
+    }
+    if (p === '/api/customer/verify/status' && (req.method === 'GET' || req.method === 'POST')) {
+      const phone = normPhone(url.searchParams.get('phone') || body.phone || req.headers['x-phone'] || '');
+      if (!validPhone(phone)) return send(res, 400, { ok: false, error: 'رقم جوال غير صحيح' });
+      const token = String(url.searchParams.get('token') || body.token || '');
+      const code = String(url.searchParams.get('code') || body.code || '');
+      return send(res, 200, verificationStatusPayload(phone, token, code));
+    }
+    if (p === '/api/customer/verify/sent' && req.method === 'POST') {
+      const phone = normPhone(body.phone);
+      if (!validPhone(phone)) return send(res, 400, { ok: false, error: 'رقم جوال غير صحيح' });
+      const c = db.customers[phone];
+      if (c && c.verified) return send(res, 200, { ok: true, verified: true, status: 'approved', customer: publicCustomer(c) });
+      const v = latestVerification(phone);
+      if (!v || v.status !== 'pending' || !timingEq(String(body.token || ''), v.token || '')) {
+        return send(res, 404, { ok: false, error: 'طلب التأكيد غير موجود أو انتهى — اطلب كوداً جديداً' });
+      }
+      if (!v.sentAt) v.sentAt = new Date().toISOString();
+      v.updatedAt = new Date().toISOString();
+      saveNow();
+      return send(res, 200, { ok: true, verified: false, status: 'pending', verification: publicVerification(v, false) });
+    }
+
     /* ---------- customer register / identify (phone only, no PIN) ---------- */
     if (p === '/api/customer/auth' && req.method === 'POST') {
       const phone = normPhone(body.phone);
@@ -729,6 +843,8 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { ok: true, orders });
       }
       if (p === '/api/customer/orders' && req.method === 'POST') {
+        if (!c.verified) return send(res, 403, { ok: false, verified: false, code: 'verification_required',
+          error: 'أكّد رقم جوالك واتساب مرة واحدة أولاً، وبعد اعتماد المغسلة تقدر ترسل طلبك على طول' });
         const lines = Array.isArray(body.lines) ? body.lines.slice(0, 100) : [];
         if (!lines.length) return send(res, 400, { ok: false, error: 'الطلب بدون قطع' });
         const cleanLines = lines.map(l => ({
@@ -970,6 +1086,41 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/admin/driver-locations' && req.method === 'GET') {
         return send(res, 200, { ok: true, locations: Object.values(db.driverLocations || {}) });
       }
+
+      if (p === '/api/admin/verifications' && req.method === 'GET') {
+        pruneVerifications();
+        const all = url.searchParams.get('all') === '1';
+        const list = (db.verifications || [])
+          .filter(v => all || v.status === 'pending')
+          .slice(-200).reverse().map(v => publicVerification(v, false));
+        return send(res, 200, { ok: true, verifications: list, pending: list.filter(v => v.status === 'pending').length });
+      }
+      const verMatch = p.match(/^\/api\/admin\/verifications\/([\w-]+)\/(approve|reject)$/);
+      if ((verMatch && req.method === 'POST') ||
+          ((p === '/api/admin/verifications/approve' || p === '/api/admin/verifications/reject') && req.method === 'POST')) {
+        pruneVerifications();
+        const action = verMatch ? verMatch[2] : (p.endsWith('/approve') ? 'approve' : 'reject');
+        const vid = verMatch ? verMatch[1] : str(body.id, 80);
+        const vphone = normPhone(body.phone);
+        const v = (db.verifications || []).find(x => (vid && x.id === vid) ||
+          (!vid && vphone && x.phone === vphone && x.status === 'pending'));
+        if (!v) return send(res, 404, { ok: false, error: 'طلب التأكيد غير موجود' });
+        if (v.status === 'expired') return send(res, 410, { ok: false, error: 'انتهى كود التأكيد — اطلب من الزبون يطلب كوداً جديداً من البرنامج' });
+        const c = getOrCreateCustomer(v.phone, v.name, '');
+        const nowIso = new Date().toISOString();
+        if (action === 'approve') {
+          if (v.name) c.name = v.name;
+          c.verified = true; c.verifiedAt = nowIso; c.updatedAt = nowIso;
+          v.status = 'approved'; v.approvedAt = nowIso;
+          // Any other pending request for this phone is now moot.
+          (db.verifications || []).forEach(x => { if (x.phone === v.phone && x.id !== v.id && x.status === 'pending') x.status = 'approved'; });
+        } else {
+          v.status = 'rejected'; v.rejectedAt = nowIso;
+        }
+        v.updatedAt = nowIso;
+        saveNow();
+        return send(res, 200, { ok: true, verification: publicVerification(v, false), customer: publicCustomer(c) });
+      }
       if (p === '/api/admin/customers' && req.method === 'GET') {
         const list = Object.values(db.customers).map(publicCustomer)
           .sort((a, b) => (b.points || 0) - (a.points || 0));
@@ -981,13 +1132,14 @@ const server = http.createServer(async (req, res) => {
         let c = db.customers[phone];
         if (!c) {
           c = db.customers[phone] = {
-            phone, name: '', code: '', points: 0, lifetimePoints: 0, bonusGiven: false,
+            phone, name: '', code: '', verified: false, verifiedAt: null, points: 0, lifetimePoints: 0, bonusGiven: false,
             pointsHistory: [],
             createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
           };
         }
         if (body.name != null) c.name = str(body.name, 80);
         if (body.code != null) c.code = str(body.code, 30);
+        if (body.verified != null) { c.verified = !!body.verified; c.verifiedAt = c.verified ? new Date().toISOString() : null; }
         // body.resetPin from old main-app versions: no-op, PIN service removed.
         c.updatedAt = new Date().toISOString();
         saveNow();
@@ -999,7 +1151,7 @@ const server = http.createServer(async (req, res) => {
         let c = db.customers[phone];
         if (!c) {
           c = db.customers[phone] = {
-            phone, name: str(body.name, 80), code: str(body.code, 30), points: 0, lifetimePoints: 0,
+            phone, name: str(body.name, 80), code: str(body.code, 30), verified: false, verifiedAt: null, points: 0, lifetimePoints: 0,
             bonusGiven: false, pointsHistory: [],
             createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
           };

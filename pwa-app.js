@@ -11,7 +11,7 @@ const manifest = {
   ]
 };
 const sw = `
-const C='noor-pwa-v1';
+const C='noor-pwa-v2';
 self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(['/app','/app/manifest.webmanifest','/app/icon-192.png'])).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(clients.claim())});
 self.addEventListener('fetch',e=>{
@@ -104,7 +104,7 @@ h2{font-size:20px;margin:14px 2px 10px;color:#073b5c}
 <script>
 var cfg=null,page='items',cat='الكل',query='',openMenu=null,msg='',msgOk=false;
 var db;try{db=JSON.parse(localStorage.getItem('noorPwa')||'{}')}catch(e){db={}}
-db.cart=db.cart||[];db.profile=db.profile||{};db.unsent=db.unsent||null;db.lastOrders=db.lastOrders||[];db.customer=db.customer||null;
+db.cart=db.cart||[];db.profile=db.profile||{};db.unsent=db.unsent||null;db.lastOrders=db.lastOrders||[];db.customer=db.customer||null;db.verification=db.verification||{};
 var form={pickup:true,delivery:true,express:false,area:'',appt:'',notes:'',redeem:false};
 function save(){try{localStorage.setItem('noorPwa',JSON.stringify(db))}catch(e){}}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
@@ -119,7 +119,83 @@ function cartTotal(){return db.cart.reduce(function(a,l){return a+l.qty*l.price}
 function imgSrc(item){var k=(item&&item.img)||'other';if(/^data:image/.test(k))return k;return '/app/img/'+encodeURIComponent(k)+'.jpg'}
 function api(path,opts){opts=opts||{};opts.headers=Object.assign({'Content-Type':'application/json'},opts.headers||{});
  if(db.profile.phone)opts.headers['X-Phone']=db.profile.phone;
- return fetch(path,opts).then(function(r){return r.json().catch(function(){return{}}).then(function(d){if(!r.ok)throw new Error(d.error||('خطأ '+r.status));return d})})}
+ return fetch(path,opts).then(function(r){return r.json().catch(function(){return{}}).then(function(d){if(!r.ok){var e=new Error(d.error||('خطأ '+r.status));e.code=d.code||'';e.status=r.status;throw e}return d})})}
+
+/* تأكيد الرقم واتساب مرة واحدة بس (نفس برنامج الأندرويد) */
+function verifyNormPhone(p){var n=String(p||'').replace(/[^0-9]/g,'');
+ if(n.indexOf('00')===0)n=n.slice(2);
+ if(/^05\\d{8}$/.test(n))n='966'+n.slice(1);else if(/^5\\d{8}$/.test(n))n='966'+n;return n}
+function laundryWa(){var n=String((cfg&&cfg.bizPhone)||'0509443390').replace(/[^0-9]/g,'');
+ if(/^05\\d{8}$/.test(n))return '966'+n.slice(1);if(/^5\\d{8}$/.test(n))return '966'+n;return n||'966509443390'}
+function isPhoneVerified(phone){var v=db.verification||{};
+ return !!((v.verifiedPhone&&verifyNormPhone(phone||db.profile.phone)===v.verifiedPhone)||
+ (db.customer&&db.customer.verified&&verifyNormPhone(db.customer.phone)===verifyNormPhone(phone||db.profile.phone)))}
+function verifyPending(){var v=db.verification||{};
+ return v.status==='pending'&&v.code&&v.token&&verifyNormPhone(db.profile.phone)===v.phone&&
+ (!v.expiresAt||new Date(v.expiresAt).getTime()>Date.now())}
+function applyVerified(phone,at){db.verification.verifiedPhone=verifyNormPhone(phone);
+ db.verification.verifiedAt=at||new Date().toISOString();db.verification.status='approved';
+ db.verification.code='';db.verification.token='';save()}
+function verifyHtml(){
+ if(isPhoneVerified())return '<div class="ok">✅ رقمك مؤكد عند المغسلة، وتقدر تطلب على طول بدون تأكيد مرة ثانية.</div>';
+ var v=db.verification||{};
+ if(verifyPending()){
+  return '<div class="card" style="border:2.5px solid #f59e0b;background:#fffbeb"><h2 style="margin-top:0">📲 تأكيد رقمك — '+(v.sent?'بانتظار اعتماد المغسلة ⏳':'باقي خطوة وحدة')+'</h2>'+
+  '<div style="text-align:center">كود التأكيد<br><b style="font-size:40px;letter-spacing:6px;color:#b45309">'+esc(v.code)+'</b></div>'+
+  '<div class="meta" style="font-size:15px">'+(v.sent?'وصلت رسالتك للمغسلة واتساب، والحالة تتحدث تلقائياً كل 10 ثوانٍ. سلتك محفوظة مثل ما هي.':'١) اضغط الزر الأخضر وبيفتح واتساب المغسلة والرسالة جاهزة بالكود.<br>٢) اضغط «إرسال» داخل واتساب.<br>٣) ارجع هنا واضغط «تم الإرسال».')+'</div>'+
+  '<button class="wa full" onclick="openVerifyWhatsApp()">💬 '+(v.sent?'إعادة فتح واتساب':'فتح واتساب وإرسال الكود')+'</button><div style="height:8px"></div>'+
+  (v.sent?'<button class="primary full" onclick="checkVerificationStatus(false)">🔄 تحديث الحالة الآن</button>'
+         :'<button class="primary full" style="font-size:17px;padding:15px" onclick="markVerificationSent()">✅ تم الإرسال</button>')+
+  '<div class="meta">التأكيد مرة واحدة بس، وبعدها تطلب على طول. الكود ينتهي بعد 30 دقيقة.</div></div>'}
+ return '<div class="card" style="border:2.5px solid #25D366;background:#f0fdf4"><h2 style="margin-top:0">📲 أكّد رقمك واتساب — مرة واحدة بس</h2>'+
+ '<div class="meta" style="font-size:15px">قبل أول طلب، أكّد رقم جوالك برسالة واتساب من رقمك أنت للمغسلة (بدون رسوم وبدون كود يوصلك). اكتب اسمك ورقم جوالك ثم اضغط الزر، وبيفتح واتساب والرسالة جاهزة — اضغط إرسال وارجع. بعد اعتماد المغسلة ما ينطلب منك التأكيد مرة ثانية أبداً.</div>'+
+ '<button class="wa full" style="font-size:18px;padding:16px" onclick="startVerification()">💬 تأكيد رقمي واتساب الآن</button></div>'}
+function openVerifyWhatsApp(){var v=db.verification||{};
+ var text='تأكيد رقمي ✅\\nالكود: '+v.code+'\\nالاسم: '+(db.profile.name||v.name||'')+'\\nرقمي: '+(db.profile.phone||'')+'\\nأبغى أكّد رقمي في برنامج مغاسل نور السحاب (مرة واحدة بس)';
+ window.location.href='https://wa.me/'+laundryWa()+'?text='+encodeURIComponent(text)}
+function readNamePhone(){
+ var g=function(id){var e=document.getElementById(id);return e?e.value.trim():''};
+ var name=g('fName')||g('aName')||db.profile.name||'';
+ var phone=(g('fPhone')||g('aPhone')||db.profile.phone||'').replace(/[^0-9+]/g,'');
+ return{name:name,phone:phone}}
+function startVerification(){
+ var np=readNamePhone();
+ if(!np.name){alert('اكتب اسمك أولاً ثم اضغط تأكيد رقمي');return}
+ if(!/^0?5\\d{8}$/.test(np.phone.replace(/[\\s-]/g,''))){alert('اكتب رقم جوال صحيح يبدأ بـ 05 ثم اضغط تأكيد رقمي');return}
+ db.profile.name=np.name;db.profile.phone=np.phone;save();
+ if(isPhoneVerified(np.phone)){alert('رقمك مؤكد من قبل ✅ تقدر تطلب على طول');render();return}
+ api('/api/customer/verify/start',{method:'POST',body:JSON.stringify({name:np.name,phone:np.phone})})
+ .then(function(d){
+  if(d.alreadyVerified||d.verified){applyVerified(np.phone,d.customer&&d.customer.verifiedAt);
+   msg='✅ رقمك مؤكد عند المغسلة من قبل، تقدر تطلب على طول';msgOk=true;render();return}
+  db.verification={status:'pending',phone:verifyNormPhone(np.phone),name:np.name,code:String(d.code),
+   token:d.token||'',expiresAt:d.expiresAt||'',sent:false,createdAt:new Date().toISOString()};
+  save();msg='📲 كود التأكيد '+d.code+' — أرسله واتساب للمغسلة ثم ارجع واضغط «تم الإرسال»';msgOk=true;render();
+  setTimeout(openVerifyWhatsApp,450)})
+ .catch(function(e){msg='⚠️ تعذر بدء التأكيد: '+e.message+' — تأكد من الإنترنت وحاول مرة ثانية';msgOk=false;render()})}
+function markVerificationSent(){var v=db.verification||{};if(!verifyPending()){render();return}
+ v.sent=true;v.sentAt=new Date().toISOString();save();render();
+ api('/api/customer/verify/sent',{method:'POST',body:JSON.stringify({phone:db.profile.phone,token:v.token})}).catch(function(){});
+ setTimeout(function(){checkVerificationStatus(true)},1500)}
+function checkVerificationStatus(silent){
+ if(!db.profile.phone)return Promise.resolve(false);
+ var v=db.verification||{};
+ return api('/api/customer/verify/status',{method:'POST',body:JSON.stringify({phone:db.profile.phone,token:v.token||''})})
+ .then(function(d){
+  if(d.verified){var was=isPhoneVerified();applyVerified(db.profile.phone,d.customer&&d.customer.verifiedAt);
+   if(!was){msg='✅ تم تأكيد رقمك! الحين تقدر ترسل طلبك على طول، وما بينطلب منك التأكيد مرة ثانية.';msgOk=true}
+   render();return true}
+  if(d.status==='rejected'){db.verification.status='rejected';db.verification.sent=false;save();
+   if(!silent){msg='⚠️ ما تم اعتماد التأكيد. تأكد إنك أرسلت الكود من نفس رقمك المسجل، واطلب كوداً جديداً.';msgOk=false}
+   render();return false}
+  if(d.status==='expired'){db.verification.status='expired';db.verification.sent=false;save();
+   if(!silent){msg='⚠️ انتهى كود التأكيد (30 دقيقة). اضغط «تأكيد رقمي» وبيطلع لك كود جديد.';msgOk=false}
+   render();return false}
+  if(!silent){msg='⏳ لسا بانتظار اعتماد المغسلة، والحالة تتحدث تلقائياً هنا.';msgOk=true;render()}
+  return false})
+ .catch(function(){if(!silent){msg='⚠️ تعذر الاتصال بالمغسلة الحين، طلب التأكيد محفوظ عندك.';msgOk=false;render()}return false})}
+setInterval(function(){if(document.visibilityState==='visible'&&verifyPending()&&db.verification.sent)checkVerificationStatus(true)},10000);
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible'&&verifyPending())checkVerificationStatus(true)});
 function loadConfig(){return api('/api/config').then(function(d){cfg=d.config;
  document.getElementById('bizName').textContent=cfg.bizName||'مغاسل نور السحاب';
  if(!form.area&&cfg.delivery&&cfg.delivery.areas&&cfg.delivery.areas[0])form.area=cfg.delivery.areas[0].name;
@@ -187,8 +263,9 @@ function cartHtml(){if(db.unsent)return '<div class="err">⚠️ عندك طلب
  h+='<div class="tot"><span>المجموع</span><b>'+money(sub)+'</b></div><div class="tot"><span>رسوم الاستلام/التوصيل</span><b>'+money(f)+'</b></div>';
  if(rd.discount)h+='<div class="tot"><span>خصم النقاط ('+rd.points+')</span><b>−'+money(rd.discount)+'</b></div>';
  h+='<div class="tot big"><span>الإجمالي</span><span>'+money(total)+'</span></div>'+
+  verifyHtml()+
   '<button class="green full" style="font-size:19px;padding:17px" onclick="submitOrder()">⚡ إرسال الطلب للمغسلة الآن</button>'+
-  '<div class="note">التسجيل برقم جوالك بس، بدون أي كود. الأسعار تقديرية والتأكيد النهائي من المغسلة.</div></div>';
+  '<div class="note">تأكيد رقمك واتساب مرة واحدة بس قبل أول طلب، وبعدها تطلب على طول. الأسعار تقديرية والتأكيد النهائي من المغسلة.</div></div>';
  return h}
 function orderSummary(o){return '<div class="meta">طلب '+esc(o.no||'')+' • '+(o.lines||[]).reduce(function(a,l){return a+l.qty},0)+' قطعة • '+money(o.total)+'<br>'+esc(o.status||'')+'</div>'}
 function collectForm(){var g=function(id){var e=document.getElementById(id);return e?e.value.trim():''};
@@ -204,6 +281,13 @@ function getLocation(){var m=document.getElementById('locMsg');
 function submitOrder(){collectForm();
  if(!db.profile.name){alert('اكتب اسمك');return}
  if(!db.profile.phone||db.profile.phone.replace(/\\D/g,'').length<9){alert('اكتب رقم جوالك صحيح');return}
+ if(!isPhoneVerified()){
+  checkVerificationStatus(true).then(function(verified){
+   if(verified){submitOrder();return}
+   if(verifyPending()){msg=db.verification.sent?'⏳ طلب تأكيد رقمك بانتظار اعتماد المغسلة، سلتك محفوظة وأول ما يعتمدونه تقدر ترسل طلبك.':'📲 باقي ترسل كود التأكيد واتساب ثم تضغط «تم الإرسال».';msgOk=true;render();window.scrollTo(0,document.body.scrollHeight);return}
+   if(confirm('قبل أول طلب لازم تأكيد رقم جوالك واتساب مرة واحدة بس 📲\\nبنفتح لك واتساب المغسلة ورسالة التأكيد جاهزة بالكود — اضغط إرسال وارجع واضغط «تم الإرسال». سلتك محفوظة.'))startVerification();
+   else render()});
+  return}
  var sub=cartTotal(),f=fee(),before=sub+f,rd=redeemCalc(before);
  var payload={name:db.profile.name,phone:db.profile.phone,lines:db.cart,fee:f,redeemPoints:rd.points,
   pickup:form.pickup,delivery:form.delivery,expressDelivery:form.express,area:form.area,
@@ -216,10 +300,16 @@ function sendPayload(payload){msg='جارٍ إرسال طلبك…';msgOk=true;r
  .then(function(d){db.cart=[];db.unsent=null;db.customer=d.customer||db.customer;
   db.lastOrders=[d.order].concat(db.lastOrders.filter(function(o){return o.id!==d.order.id}));save();
   msg='✅ وصل طلبك للمغسلة، رقم الطلب '+d.order.no;msgOk=true;page='orders';refreshMe();render()})
- .catch(function(e){db.unsent=payload;save();msg='⚠️ لم يُرسل الطلب بعد: '+e.message+' — محفوظ عندك وتقدر تعيد إرساله';msgOk=false;page='cart';render()})}
-function retryUnsent(){if(db.unsent)sendPayload(db.unsent)}
+ .catch(function(e){db.unsent=payload;save();msg=e.code==='verification_required'?'📲 أكّد رقم جوالك واتساب مرة واحدة أولاً — طلبك محفوظ «لم يُرسل بعد» وتقدر تعيد إرساله بعد الاعتماد':'⚠️ لم يُرسل الطلب بعد: '+e.message+' — محفوظ عندك وتقدر تعيد إرساله';msgOk=false;page='cart';render()})}
+function retryUnsent(){if(!db.unsent)return;
+ if(db.unsent.name)db.profile.name=db.unsent.name;
+ if(db.unsent.phone)db.profile.phone=db.unsent.phone;save();
+ if(!isPhoneVerified()){checkVerificationStatus(true).then(function(verified){
+  if(verified)sendPayload(db.unsent);
+  else{msg='📲 أكّد رقم جوالك واتساب مرة واحدة أولاً — طلبك محفوظ «لم يُرسل بعد»';msgOk=false;render()}});return}
+ sendPayload(db.unsent)}
 function refreshMe(){if(!db.profile.phone)return Promise.resolve();
- return api('/api/customer/me').then(function(d){db.customer=d.customer;db.lastOrders=d.orders||[];save();render()}).catch(function(){})}
+ return api('/api/customer/me').then(function(d){db.customer=d.customer;db.lastOrders=d.orders||[];if(d.customer&&d.customer.verified)applyVerified(d.customer.phone,d.customer.verifiedAt);save();render()}).catch(function(){})}
 var STAGES=['استلمت المغسلة','قيد الغسيل','انتهى الغسيل','قيد الكوي','جاهز','في الطريق للتوصيل','تم التسليم'];
 function stageIdx(o){var s=o.trackingStage||o.status||'';var i=STAGES.indexOf(s);
  if(i>=0)return i;if(/جاهز/.test(s))return 4;if(/توصيل|الطريق/.test(s))return 5;if(/تسليم|تم/.test(s))return 6;
@@ -252,7 +342,7 @@ function accountHtml(){var standalone=window.navigator.standalone||window.matchM
  '<label>رقم الجوال</label><input id="aPhone" inputmode="tel" value="'+esc(db.profile.phone||'')+'" placeholder="05xxxxxxxx">'+
  '<label>عنوان البيت</label><input id="aAddr" value="'+esc(db.profile.address||'')+'">'+
  '<button class="full" onclick="getLocation()">📍 تحديد موقع البيت</button><div class="meta" id="locMsg">'+(db.profile.coords?'✅ موقع البيت محفوظ':'')+'</div>'+
- '<button class="primary full" onclick="saveAccount()">حفظ وتحديث طلباتي ونقاطي</button></div>'+
+ '<button class="primary full" onclick="saveAccount()">حفظ وتحديث طلباتي ونقاطي</button></div>'+verifyHtml()+
  '<div class="card"><h2>📱 تثبيت البرنامج على الآيفون</h2>'+
  (standalone?'<div class="ok">✅ البرنامج مثبّت على شاشتك الرئيسية</div>':
  '<div class="note">1) افتح هذا الرابط في متصفح <b>Safari</b><br>2) اضغط زر <b>المشاركة</b> ⬆️ تحت الشاشة<br>3) اختر <b>«إضافة إلى الشاشة الرئيسية»</b><br>4) اضغط <b>«إضافة»</b> وبيظهر البرنامج بأيقونته مثل أي تطبيق</div>')+
@@ -278,7 +368,7 @@ function render(){if(!cfg){renderNav();return}
  document.getElementById('app').innerHTML=h;renderNav();renderSticky()}
 document.addEventListener('click',function(e){if(openMenu&&!e.target.closest('.svcWrap')){openMenu=null;render()}});
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/app/sw.js').catch(function(){});
-loadConfig();if(db.profile.phone)setTimeout(refreshMe,800);
+loadConfig();if(db.profile.phone)setTimeout(function(){refreshMe();checkVerificationStatus(true)},800);
 setInterval(function(){if(page==='orders')refreshMe()},15000);
 </script></body></html>`;
 }
