@@ -384,7 +384,14 @@ function customerAuth(req, body) {
 }
 
 const ORDER_STATUSES = ['بانتظار تأكيد المغسلة', 'استلم السائق', 'بانتظار تأكيد العدد', 'تم التعديل من الزبون', 'جديد', 'قيد الغسيل', 'انتهى الغسيل', 'قيد الكوي', 'انتهى الكوي', 'جاهز', 'في الطريق للتوصيل', 'تم التسليم', 'ملغي'];
-const TRACKING_STAGES = ['استلمت المغسلة', 'قيد الغسيل', 'انتهى الغسيل', 'قيد الكوي', 'جاهز', 'في الطريق للتوصيل', 'تم التسليم'];
+/* Tracking accuracy: each stage is recorded only when that actual action
+ * happens in the main/driver app, with its own timestamp. Accepting an
+ * order is 'تم تأكيد الطلب' only — never driver-on-the-way / received /
+ * arrived-at-laundry. Legacy 'استلمت المغسلة' from old main versions is
+ * normalised in the PATCH handler below. */
+const TRACKING_STAGES = ['تم استلام طلبك', 'تم تأكيد الطلب', 'المندوب في الطريق إليك',
+  'استلمنا قطعك', 'وصلت للمغسلة', 'قيد الغسيل', 'انتهى الغسيل', 'قيد الكوي', 'انتهى الكوي',
+  'جاهز', 'في الطريق للتوصيل', 'تم التسليم', 'استلمت المغسلة'];
 
 function creditEarnOnDelivered(order) {
   if (order.pointsCredited) return;
@@ -459,12 +466,12 @@ function applyConfirmation(order, action, linesIn, voiceIn) {
     order.confirmation.editedLines = lines;
     order.confirmation.pieces = lines.reduce((x, l) => x + l.qty, 0);
     if (order.status === 'بانتظار تأكيد العدد' || order.source === 'driver-pickup') {
-      order.status = 'تم التعديل من الزبون'; order.trackingStage = 'استلمت المغسلة';
+      order.status = 'تم التعديل من الزبون'; // tracking stage unchanged: confirmation is not a movement
     }
   } else {
     order.confirmation.status = 'confirmed';
     if (order.status === 'بانتظار تأكيد العدد' || order.source === 'driver-pickup') {
-      order.status = 'جديد'; order.trackingStage = 'استلمت المغسلة';
+      order.status = 'جديد'; // tracking stage unchanged: confirmation is not a movement
     }
   }
   order.confirmation.respondedAt = new Date().toISOString();
@@ -958,12 +965,12 @@ const server = http.createServer(async (req, res) => {
         order.driverName = str(body.driverName, 80);
         order.pickupAt = new Date().toISOString();
         order.status = 'استلم السائق';
-        order.trackingStage = 'استلمت المغسلة';
+        order.trackingStage = 'استلمنا قطعك'; // driver received at the door; not at the laundry yet
         if (!order.confirmToken) order.confirmToken = crypto.randomBytes(18).toString('hex');
         order.confirmation = order.confirmation || { status: 'waiting_count' };
         if (!order.confirmation.status) order.confirmation.status = 'waiting_count';
         order.statusHistory = order.statusHistory || [];
-        order.statusHistory.push({ status: 'استلم السائق', trackingStage: 'استلمت المغسلة', ts: order.pickupAt });
+        order.statusHistory.push({ status: 'استلم السائق', trackingStage: 'استلمنا قطعك', ts: order.pickupAt });
         order.updatedAt = order.pickupAt;
         if (db.orders.length > 5000) db.orders = db.orders.slice(-5000);
         saveNow();
@@ -983,7 +990,7 @@ const server = http.createServer(async (req, res) => {
             phone, name: str(body.name || c.name, 80), code: str(body.code || c.code, 30),
             lines: [], fee: 0, redeemPoints: 0, discount: 0,
             pickup: false, delivery: false, expressDelivery: false, area: '', address: '', coords: '', locLink: '', appt: '', notes: '',
-            status: str(body.status, 60) || 'قيد الغسيل', trackingStage: str(body.trackingStage, 60),
+            status: str(body.status, 60) || 'جديد', trackingStage: str(body.trackingStage, 60) || 'تم تأكيد الطلب',
             pointsEarned: 0, pointsBonus: 0, pointsCredited: false, redeemRefunded: false,
             createdAt: new Date().toISOString(), statusHistory: [] };
           db.orders.push(order);
@@ -1023,7 +1030,7 @@ const server = http.createServer(async (req, res) => {
           sentAt: new Date().toISOString(), respondedAt: ''
         });
         order.status = 'بانتظار تأكيد العدد';
-        order.trackingStage = 'استلمت المغسلة';
+        order.trackingStage = 'وصلت للمغسلة'; // counted in the laundry just now
         order.statusHistory = order.statusHistory || [];
         order.statusHistory.push({ status: order.status, trackingStage: order.trackingStage, ts: order.confirmation.sentAt });
         order.updatedAt = order.confirmation.sentAt;
@@ -1042,21 +1049,34 @@ const server = http.createServer(async (req, res) => {
       if (orderMatch && (req.method === 'PATCH' || req.method === 'POST')) {
         const order = db.orders.find(o => o.id === orderMatch[1]);
         if (!order) return send(res, 404, { ok: false, error: 'الطلب غير موجود' });
-        if (body.status) {
-          if (!ORDER_STATUSES.includes(body.status)) return send(res, 400, { ok: false, error: 'حالة غير معروفة: ' + body.status });
-          if (order.status !== body.status) {
-            order.status = body.status;
-            order.statusHistory = order.statusHistory || [];
-            order.statusHistory.push({ status: body.status, ts: new Date().toISOString() });
-            if (body.status === 'تم التسليم') creditEarnOnDelivered(order);
-            if (body.status === 'ملغي') refundRedeemOnCancel(order);
+        {
+          const prevStatus = order.status;
+          let nextStatus = order.status;
+          let nextTracking = order.trackingStage || '';
+          if (body.status) {
+            if (!ORDER_STATUSES.includes(body.status)) return send(res, 400, { ok: false, error: 'حالة غير معروفة: ' + body.status });
+            nextStatus = body.status;
           }
-        }
-        if (body.trackingStage != null && TRACKING_STAGES.includes(body.trackingStage)) {
-          if (order.trackingStage !== body.trackingStage) {
-            order.trackingStage = body.trackingStage;
+          if (body.trackingStage != null && TRACKING_STAGES.includes(body.trackingStage)) {
+            nextTracking = body.trackingStage;
+          }
+          /* Accept guard (incl. old main versions): accepting a waiting
+           * order confirms it only. It must not mark the driver on the
+           * way, pieces received, or arrived at the laundry. */
+          if (prevStatus === 'بانتظار تأكيد المغسلة' && nextStatus === 'جديد') {
+            nextTracking = 'تم تأكيد الطلب';
+          } else if (nextTracking === 'استلمت المغسلة') {
+            nextTracking = 'وصلت للمغسلة';
+          }
+          if (nextStatus !== order.status || nextTracking !== (order.trackingStage || '')) {
+            order.status = nextStatus;
+            order.trackingStage = nextTracking;
             order.statusHistory = order.statusHistory || [];
-            order.statusHistory.push({ status: order.status, trackingStage: body.trackingStage, ts: new Date().toISOString() });
+            // One entry, timestamped at this actual action. Skipped
+            // stages get no entry and no backfilled timestamp.
+            order.statusHistory.push({ status: order.status, trackingStage: order.trackingStage, ts: new Date().toISOString() });
+            if (order.status === 'تم التسليم') creditEarnOnDelivered(order);
+            if (order.status === 'ملغي') refundRedeemOnCancel(order);
           }
         }
         if (body.estimatedReadyAt != null) order.estimatedReadyAt = str(body.estimatedReadyAt, 40);

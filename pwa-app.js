@@ -310,10 +310,24 @@ function retryUnsent(){if(!db.unsent)return;
  sendPayload(db.unsent)}
 function refreshMe(){if(!db.profile.phone)return Promise.resolve();
  return api('/api/customer/me').then(function(d){db.customer=d.customer;db.lastOrders=d.orders||[];if(d.customer&&d.customer.verified)applyVerified(d.customer.phone,d.customer.verifiedAt);save();render()}).catch(function(){})}
-var STAGES=['استلمت المغسلة','قيد الغسيل','انتهى الغسيل','قيد الكوي','جاهز','في الطريق للتوصيل','تم التسليم'];
-function stageIdx(o){var s=o.trackingStage||o.status||'';var i=STAGES.indexOf(s);
- if(i>=0)return i;if(/جاهز/.test(s))return 4;if(/توصيل|الطريق/.test(s))return 5;if(/تسليم|تم/.test(s))return 6;
- if(/كوي/.test(s))return 3;if(/غسيل/.test(s))return 1;return 0}
+/* دقة التتبع: مطابقة دقيقة للمرحلة المسجلة فعلاً، بدون استنتاج.
+   قبول الطلب = تم تأكيد الطلب فقط. */
+var STAGES=['تم استلام طلبك','تم تأكيد الطلب','المندوب في الطريق إليك','استلمنا قطعك','وصلت للمغسلة','قيد الغسيل','قيد الكوي','جاهز','في الطريق لتسليمك','تم التسليم'];
+function stageIdx(o){var s=o.trackingStage||o.status||'';
+ if(s==='بانتظار تأكيد المغسلة'||s==='تم استلام طلبك')return 0;
+ if(s==='جديد'||s==='تم تأكيد الطلب'||s==='تم التعديل من الزبون'||s==='بانتظار الاستلام')return 1;
+ if(s==='في الطريق للاستلام'||s==='المندوب في الطريق إليك')return 2;
+ if(s==='تم الاستلام'||s==='استلم السائق'||s==='استلمنا قطعك')return 3;
+ if(s==='وصلت للمغسلة'||s==='استلمت المغسلة'||s==='تم استلام الملابس'||s==='بانتظار تأكيد العدد')return 4;
+ if(s==='قيد الغسيل'||s==='انتهى الغسيل')return 5;
+ if(s==='قيد الكوي'||s==='انتهى الكوي')return 6;
+ if(s==='جاهز'||s==='جاهز للتوصيل')return 7;
+ if(s==='في الطريق للتوصيل'||s==='في الطريق للتسليم'||s==='في الطريق لتسليمك')return 8;
+ if(s==='تم التسليم')return 9;
+ return 0}
+function stageTimes(o){var times={};(o.statusHistory||[]).forEach(function(h){
+ var idx=stageIdx({status:h.status,trackingStage:h.trackingStage||''});
+ if(times[idx]==null&&h.ts)times[idx]=h.ts});return times}
 function ordersHtml(){var h='<div class="rowB"><h2>👕 طلباتي وتتبع ملابسي</h2><button onclick="refreshMe()">🔄 تحديث</button></div>';
  if(!db.profile.phone)h+='<div class="note">اكتب رقم جوالك في حسابي عشان تظهر طلباتك ونقاطك.</div>';
  if(db.unsent)h+='<div class="err">⚠️ عندك طلب لم يُرسل بعد <button onclick="go(\\'cart\\')">إعادة الإرسال</button></div>';
@@ -325,7 +339,8 @@ function ordersHtml(){var h='<div class="rowB"><h2>👕 طلباتي وتتبع 
   return '<div class="card"><div class="rowB"><b>طلب #'+esc(o.no)+'</b><span>'+money(o.total)+'</span></div>'+
   '<div class="meta">'+esc(o.status||'')+(o.estimatedReadyAt?' • جاهز تقريباً '+esc(new Date(o.estimatedReadyAt).toLocaleString('ar')):'')+'</div>'+
   '<div class="prog"><i style="width:'+pct+'%"></i></div>'+
-  STAGES.map(function(s,i){return '<div class="tlStep '+(i<idx?'done':i===idx?'now':'')+'"><div class="tlDot">'+(i<idx?'✓':i===idx?'●':'○')+'</div><div class="st">'+s+'</div></div>'}).join('')+
+  STAGES.map(function(s,i){var tm=stageTimes(o)[i];
+   return '<div class="tlStep '+(i<idx?'done':i===idx?'now':'')+'"><div class="tlDot">'+(i<idx?'✓':i===idx?'●':'○')+'</div><div class="st">'+s+(tm?'<div class="meta">'+esc(new Date(tm).toLocaleString('ar'))+'</div>':'')+'</div></div>'}).join('')+
   live+'<div class="meta">'+(o.lines||[]).map(function(l){return esc(l.piece)+' ×'+l.qty}).join('، ')+'</div></div>'}).join('')}
 function pointsHtml(){var c=db.customer||{};var pts=+c.points||0;var loy=(cfg&&cfg.loyalty)||{};
  var rp=+loy.redeemPoints||100,rs=+loy.redeemSar||10;
