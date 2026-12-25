@@ -312,6 +312,43 @@ function confirmPageHtml(order) {
     '</' + 'script></body></html>';
 }
 
+
+/* ---------- public download page + customer app ---------- */
+let APP_DATA=null; try{ APP_DATA=require('./app-data.js'); }catch(e){}
+function downloadPageHtml(){
+  const v=APP_DATA?APP_DATA.version:'1.25';
+  const mb=APP_DATA?(APP_DATA.size/1048576).toFixed(1):'1.0';
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>مغاسل نور السحاب — تحميل برنامج الزباين</title>
+<style>body{margin:0;font-family:system-ui,Tahoma,sans-serif;background:linear-gradient(180deg,#0B6FB8,#073B63);color:#123;min-height:100vh}
+.wrap{max-width:520px;margin:0 auto;padding:28px 18px 40px}.card{background:#fff;border-radius:24px;padding:28px 22px;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.35)}
+h1{margin:6px 0 2px;font-size:30px;color:#0B6FB8}.sub{color:#567;margin:0 0 14px}
+.logo{font-size:64px}.btn{display:block;background:#16a34a;color:#fff;font-size:24px;font-weight:800;text-decoration:none;padding:18px;border-radius:16px;margin:18px 0 8px}
+.meta{color:#789;font-size:14px}.feat{text-align:right;line-height:2;font-size:17px;margin:16px 4px}
+.steps{text-align:right;background:#f0f7ff;border-radius:14px;padding:14px 18px;line-height:1.9;font-size:15px}
+.wa{display:block;margin-top:14px;background:#25D366;color:#fff;font-weight:700;text-decoration:none;padding:13px;border-radius:14px;font-size:18px}</style></head>
+<body><div class="wrap"><div class="card">
+<div class="logo">🧺</div><h1>مغاسل نور السحاب</h1>
+<p class="sub">برنامج الزباين — اطلب غسيلك من جوالك</p>
+<a class="btn" href="/download/noor-alsahab-customer.apk">⬇️ تحميل البرنامج مجاناً</a>
+<div class="meta">نسخة ${v} • الحجم ${mb} ميجا • أندرويد</div>
+<div class="feat">
+🚚 استلام وتوصيل من باب البيت<br>
+🎙️ اطلب بصوتك والذكاء يرد عليك صوت<br>
+👕 تتبع ملابسك مرحلة مرحلة ووين وصل الموصل<br>
+⭐ نقاط ولاء: غسيل بـ100 ريال يجمع رصيد 10 ريال<br>
+📍 موقع بيتك يتحدد تلقائياً أول ما تدخل
+</div>
+<div class="steps"><b>طريقة التثبيت:</b><br>
+1) اضغط زر التحميل فوق<br>
+2) افتح الملف بعد ما ينزل واضغط «تثبيت»<br>
+3) إذا طلع تحذير: اضغط «مزيد من التفاصيل» ثم «التثبيت على أي حال»<br>
+4) افتح البرنامج وسجّل برقم جوالك بس واطلب على طول</div>
+<a class="wa" href="https://wa.me/966509443390">💬 تواصل واتساب مع المغسلة</a>
+</div></div></body></html>`;
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
@@ -319,6 +356,21 @@ const server = http.createServer(async (req, res) => {
     const ip = req.socket.remoteAddress || 'unknown';
     if (req.method === 'OPTIONS') return send(res, 204, {});
     if (rateLimited(ip)) return send(res, 429, { ok: false, error: 'طلبات كثيرة، حاول بعد قليل' });
+
+
+    /* public download page + APK (free, no store) */
+    if ((p === '/download' || p === '/app') && (req.method === 'GET' || req.method === 'HEAD')) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
+      return res.end(req.method === 'HEAD' ? '' : downloadPageHtml());
+    }
+    if ((p === '/download/noor-alsahab-customer.apk' || p === '/download/app.apk') && (req.method === 'GET' || req.method === 'HEAD')) {
+      if (!APP_DATA) return send(res, 404, { ok: false, error: 'البرنامج غير متوفر حالياً' });
+      const buf = Buffer.from(APP_DATA.parts.join(''), 'base64');
+      res.writeHead(200, { 'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Disposition': 'attachment; filename="noor-alsahab-customer-v' + APP_DATA.version + '.apk"',
+        'Content-Length': buf.length, 'Cache-Control': 'public, max-age=3600' });
+      return res.end(req.method === 'HEAD' ? '' : buf);
+    }
 
     /* health / root */
     if (p === '/' || p === '/api/health') {
