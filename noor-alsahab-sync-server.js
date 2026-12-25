@@ -7,6 +7,10 @@
  * Env:  PORT (default 3000)
  *       ADMIN_KEY (required for manager endpoints; keep it secret, main app only)
  *       DATA_FILE (default ./noor-alsahab-data.json)
+ *       UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN (optional but
+ *         recommended on Render Free: keeps config/orders/customers in
+ *         persistent external storage, so a restart does not wipe them)
+ *       DATA_KEY (optional remote key, default noor-alsahab:db:v1)
  *       WA_VERIFY_TOKEN (optional, for WhatsApp webhook verification)
  *       SHOP_NAME (optional display name)
  *
@@ -18,6 +22,7 @@
  */
 'use strict';
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -26,44 +31,133 @@ const { URL } = require('url');
 const PORT = +(process.env.PORT || 3000);
 const ADMIN_KEY = String(process.env.ADMIN_KEY || '').trim();
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'noor-alsahab-data.json');
+const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
+const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
+const DATA_KEY = String(process.env.DATA_KEY || 'noor-alsahab:db:v1').trim();
+const REMOTE_STORAGE = !!(UPSTASH_URL && UPSTASH_TOKEN);
 const WA_VERIFY_TOKEN = String(process.env.WA_VERIFY_TOKEN || '').trim();
 const SHOP_NAME = process.env.SHOP_NAME || 'مغاسل نور السحاب';
 const MAX_BODY = 3 * 1024 * 1024; // photo + voice notes (base64, size-checked per field)
 
-let db = load();
-function load() {
-  try {
-    const d = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    if (d && typeof d === 'object') {
-      d.config = d.config || null;
-      d.configVersion = d.configVersion || 0;
-      d.customers = d.customers || {};
-      d.orders = Array.isArray(d.orders) ? d.orders : [];
-      d.messages = Array.isArray(d.messages) ? d.messages : [];
-      d.driverLocations = (d.driverLocations && typeof d.driverLocations === 'object') ? d.driverLocations : {};
-      d.seq = d.seq || 1; d.bagSeq = d.bagSeq || 25;
-      return d;
-    }
-  } catch (e) { /* first run */ }
+function normalizeDb(d) {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
+  d.config = d.config || null;
+  d.configVersion = d.configVersion || 0;
+  d.customers = (d.customers && typeof d.customers === 'object' && !Array.isArray(d.customers)) ? d.customers : {};
+  d.orders = Array.isArray(d.orders) ? d.orders : [];
+  d.messages = Array.isArray(d.messages) ? d.messages : [];
+  d.driverLocations = (d.driverLocations && typeof d.driverLocations === 'object') ? d.driverLocations : {};
+  d.seq = d.seq || 1; d.bagSeq = d.bagSeq || 25;
+  return d;
+}
+function emptyDb() {
   return { config: null, configVersion: 0, customers: {}, orders: [], messages: [], driverLocations: {}, seq: 1, bagSeq: 25 };
 }
-let saveTimer = null;
-function save() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      const tmp = DATA_FILE + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(db, null, 1));
-      fs.renameSync(tmp, DATA_FILE);
-    } catch (e) { console.error('save failed:', e.message); }
-  }, 50);
+function load() {
+  try {
+    const d = normalizeDb(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
+    if (d) return d;
+  } catch (e) { /* first run */ }
+  return emptyDb();
 }
-function saveNow() {
+let db = load();
+let remoteReady = !REMOTE_STORAGE;
+let remoteLastOkAt = '';
+let remoteLastError = '';
+
+function upstashCommand(command) {
+  return new Promise((resolve, reject) => {
+    let target;
+    try { target = new URL(UPSTASH_URL); } catch (e) { return reject(e); }
+    const body = JSON.stringify(command);
+    const lib = target.protocol === 'http:' ? http : https;
+    const req = lib.request({
+      protocol: target.protocol, hostname: target.hostname,
+      port: target.port || (target.protocol === 'http:' ? 80 : 443),
+      path: target.pathname === '/' ? '/' : target.pathname,
+      method: 'POST', timeout: 15000,
+      headers: {
+        Authorization: 'Bearer ' + UPSTASH_TOKEN,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body)
+      }
+    }, res => {
+      const chunks = [];
+      res.on('data', ch => chunks.push(ch));
+      res.on('end', () => {
+        let parsed = null;
+        try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (e) { /* handled below */ }
+        if (res.statusCode < 200 || res.statusCode >= 300 || !parsed || parsed.error) {
+          return reject(new Error('remote storage HTTP ' + res.statusCode + (parsed && parsed.error ? ': ' + parsed.error : '')));
+        }
+        resolve(parsed.result);
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('remote storage timeout')));
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+let remoteWriteInFlight = false;
+let remoteWriteQueued = false;
+async function flushRemote() {
+  if (!REMOTE_STORAGE || remoteWriteInFlight) return;
+  remoteWriteInFlight = true;
+  remoteWriteQueued = false;
+  try {
+    await upstashCommand(['SET', DATA_KEY, JSON.stringify(db)]);
+    remoteReady = true;
+    remoteLastOkAt = new Date().toISOString();
+    remoteLastError = '';
+  } catch (e) {
+    remoteLastError = e.message;
+    console.error('remote save failed:', e.message);
+  } finally {
+    remoteWriteInFlight = false;
+    if (remoteWriteQueued) setTimeout(flushRemote, 250);
+  }
+}
+function queueRemoteSave() {
+  if (!REMOTE_STORAGE) return;
+  if (remoteWriteInFlight) { remoteWriteQueued = true; return; }
+  flushRemote();
+}
+async function loadRemote() {
+  if (!REMOTE_STORAGE) return;
+  const raw = await upstashCommand(['GET', DATA_KEY]);
+  if (raw) {
+    const remoteDb = normalizeDb(JSON.parse(raw));
+    if (!remoteDb) throw new Error('remote storage contains invalid database JSON');
+    db = remoteDb;
+    remoteReady = true;
+    remoteLastOkAt = new Date().toISOString();
+    console.log('Loaded persistent database from remote storage.');
+    return;
+  }
+  // First run with remote storage: seed it from the local file if one exists.
+  await upstashCommand(['SET', DATA_KEY, JSON.stringify(db)]);
+  remoteReady = true;
+  remoteLastOkAt = new Date().toISOString();
+  console.log('Initialized persistent remote storage.');
+}
+
+function writeLocal() {
   try {
     const tmp = DATA_FILE + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(db, null, 1));
     fs.renameSync(tmp, DATA_FILE);
-  } catch (e) { console.error('save failed:', e.message); }
+  } catch (e) { console.error('local save failed:', e.message); }
+}
+let saveTimer = null;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => { writeLocal(); queueRemoteSave(); }, 1000);
+}
+function saveNow() {
+  clearTimeout(saveTimer);
+  writeLocal();
+  queueRemoteSave();
 }
 
 /* ---------- helpers ---------- */
@@ -377,6 +471,8 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, {
         ok: true, service: 'noor-alsahab-sync', shop: SHOP_NAME,
         adminConfigured: !!ADMIN_KEY, configVersion: db.configVersion,
+        persistentStorage: REMOTE_STORAGE, persistentReady: remoteReady,
+        persistentLastOkAt: remoteLastOkAt || null,
         orders: db.orders.length, customers: Object.keys(db.customers).length,
         time: new Date().toISOString()
       });
@@ -706,7 +802,7 @@ const server = http.createServer(async (req, res) => {
         if (loc.driverId) db.driverLocations[loc.driverId] = loc;
         if (loc.orderId) { const ord = db.orders.find(o => o.id === loc.orderId);
           if (ord) { ord.driverLocation = { lat: loc.lat, lng: loc.lng, ts: loc.ts, driverName: loc.driverName, sharing: loc.sharing }; ord.updatedAt = loc.ts; } }
-        saveNow();
+        save(); // coalesce frequent GPS updates before writing persistent storage
         return send(res, 200, { ok: true, location: loc });
       }
       if (p === '/api/admin/driver-locations' && req.method === 'GET') {
@@ -773,8 +869,28 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(SHOP_NAME + ' sync server listening on port ' + PORT);
-  console.log('Data file: ' + DATA_FILE);
-  if (!ADMIN_KEY) console.warn('WARNING: ADMIN_KEY is not set — manager endpoints are disabled.');
-});
+async function start() {
+  if (REMOTE_STORAGE) {
+    let lastError = null;
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      try { await loadRemote(); lastError = null; break; }
+      catch (e) {
+        lastError = e;
+        console.error('remote load attempt ' + attempt + ' failed:', e.message);
+        if (attempt < 5) await new Promise(resolve => setTimeout(resolve, attempt * 2000));
+      }
+    }
+    if (lastError) {
+      // Fail closed: starting empty could overwrite the persistent database.
+      console.error('Persistent storage is configured but could not be loaded; refusing to start empty.');
+      process.exit(1);
+    }
+  }
+  server.listen(PORT, () => {
+    console.log(SHOP_NAME + ' sync server listening on port ' + PORT);
+    console.log('Data file: ' + DATA_FILE);
+    console.log('Persistent remote storage: ' + (REMOTE_STORAGE ? 'enabled' : 'disabled'));
+    if (!ADMIN_KEY) console.warn('WARNING: ADMIN_KEY is not set — manager endpoints are disabled.');
+  });
+}
+start();
