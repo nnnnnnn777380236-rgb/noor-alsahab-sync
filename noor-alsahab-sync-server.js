@@ -316,7 +316,7 @@ function confirmPageHtml(order) {
 /* ---------- public download page + customer app ---------- */
 let APP_DATA=null; try{ APP_DATA=require('./app-data.js'); }catch(e){}
 function downloadPageHtml(){
-  const v=APP_DATA?APP_DATA.version:'1.27';
+  const v=APP_DATA?APP_DATA.version:'1.28';
   const mb=APP_DATA?(APP_DATA.size/1048576).toFixed(1):'1.0';
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
