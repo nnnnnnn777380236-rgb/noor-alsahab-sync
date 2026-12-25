@@ -474,6 +474,38 @@ function confirmPageHtml(order) {
 
 /* ---------- public download page + customer app ---------- */
 let APP_DATA=null; try{ APP_DATA=require('./app-data.js'); }catch(e){}
+let MAIN_DATA=null; try{ MAIN_DATA=require('./main-data.js'); }catch(e){}
+function mainPageHtml(){
+  const v=MAIN_DATA?MAIN_DATA.version:'3.37';
+  const mb=MAIN_DATA?(MAIN_DATA.size/1048576).toFixed(1):'1.1';
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>مغاسل نور السحاب — تحميل البرنامج الرئيسي</title>
+<style>body{margin:0;font-family:system-ui,Tahoma,sans-serif;background:linear-gradient(180deg,#0B6FB8,#073B63);color:#123;min-height:100vh}
+.wrap{max-width:520px;margin:0 auto;padding:28px 18px 40px}.card{background:#fff;border-radius:24px;padding:28px 22px;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.35)}
+h1{margin:6px 0 2px;font-size:30px;color:#0B6FB8}.sub{color:#567;margin:0 0 14px}
+.logo{font-size:64px}.btn{display:block;background:#16a34a;color:#fff;font-size:24px;font-weight:800;text-decoration:none;padding:18px;border-radius:16px;margin:18px 0 8px}
+.meta{color:#789;font-size:14px}.feat{text-align:right;line-height:2;font-size:17px;margin:16px 4px}
+.steps{text-align:right;background:#f0f7ff;border-radius:14px;padding:14px 18px;line-height:1.9;font-size:15px}</style></head>
+<body><div class="wrap"><div class="card">
+<div class="logo">🧺</div><h1>مغاسل نور السحاب</h1>
+<p class="sub">البرنامج الرئيسي — للمدير والموظفين والسائقين</p>
+<a class="btn" href="/download/main.apk">⬇️ تحميل البرنامج الرئيسي مجاناً</a>
+<div class="meta">نسخة ${v} • الحجم ${mb} ميجا • أندرويد</div>
+<div class="feat">
+🧾 فواتير وعمليات وحسابات واشتراكات<br>
+🧺 تعديل وإضافة الأصناف والأسعار<br>
+🗺️ تتبع مباشر لايف للموصلين<br>
+🤖 ذكاء اصطناعي وصوت وعدّ ملابس بالصورة<br>
+👥 اسم مستخدم وكلمة سر للموظفين والسائقين
+</div>
+<div class="steps"><b>طريقة التثبيت:</b><br>
+1) اضغط زر التحميل فوق<br>
+2) افتح الملف بعد ما ينزل واضغط «تثبيت»<br>
+3) إذا طلع تحذير: اضغط «مزيد من التفاصيل» ثم «التثبيت على أي حال»<br>
+4) يتثبّت تحديثاً على النسخة الحالية وبياناتك تبقى</div>
+</div></div></body></html>`;
+}
 let PWA=null,PWA_ASSETS=null; try{ PWA=require('./pwa-app.js'); PWA_ASSETS=require('./pwa-assets.js'); }catch(e){}
 function downloadPageHtml(){
   const v=APP_DATA?APP_DATA.version:'1.29';
@@ -523,6 +555,18 @@ const server = http.createServer(async (req, res) => {
     if (p === '/download' && (req.method === 'GET' || req.method === 'HEAD')) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
       return res.end(req.method === 'HEAD' ? '' : downloadPageHtml());
+    }
+    if ((p === '/main' || p === '/download/main') && (req.method === 'GET' || req.method === 'HEAD')) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
+      return res.end(req.method === 'HEAD' ? '' : mainPageHtml());
+    }
+    if ((p === '/download/main.apk' || p === '/main.apk') && (req.method === 'GET' || req.method === 'HEAD')) {
+      if (!MAIN_DATA) return send(res, 404, { ok: false, error: 'البرنامج الرئيسي غير متوفر حالياً' });
+      const buf = Buffer.from(MAIN_DATA.parts.join(''), 'base64');
+      res.writeHead(200, { 'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Disposition': 'attachment; filename="noor-alsahab-main-v' + MAIN_DATA.version + '.apk"',
+        'Content-Length': buf.length, 'Cache-Control': 'public, max-age=3600' });
+      return res.end(req.method === 'HEAD' ? '' : buf);
     }
     /* iPhone PWA customer app */
     if (PWA && (req.method === 'GET' || req.method === 'HEAD')) {
