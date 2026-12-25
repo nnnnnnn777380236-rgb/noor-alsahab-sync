@@ -525,7 +525,7 @@ h1{margin:6px 0 2px;font-size:30px;color:#0B6FB8}.sub{color:#567;margin:0 0 14px
 <p class="sub">برنامج الزباين — اطلب غسيلك من جوالك</p>
 <a class="btn" href="/download/noor-alsahab-customer.apk">🤖 تحميل للأندرويد مجاناً</a>
 <a class="btn" style="background:#111827" href="/app">🍎 فتح برنامج الآيفون</a>
-<div class="meta">نسخة ${v} • الحجم ${mb} ميجا • أندرويد — والآيفون يفتح من المتصفح ويثبّت على الشاشة الرئيسية</div>
+<div class="meta">نسخة ${v} • الحجم ${mb} ميجا • أندرويد — والآيفون يفتح من المتصفح ويثبّت على الشاشة الرئيسية ويتحدث تلقائياً لأحدث نسخة بدون تحميل</div>
 <div class="feat">
 🚚 استلام وتوصيل من باب البيت<br>
 🎙️ اطلب بصوتك والذكاء يرد عليك صوت<br>
@@ -555,6 +555,13 @@ const server = http.createServer(async (req, res) => {
     if (p === '/download' && (req.method === 'GET' || req.method === 'HEAD')) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
       return res.end(req.method === 'HEAD' ? '' : downloadPageHtml());
+    }
+    if (p === '/api/customer-version' && req.method === 'GET') {
+      return send(res, 200, { ok: true, app: 'customer', version: APP_DATA ? APP_DATA.version : null,
+        versionCode: APP_DATA ? (APP_DATA.versionCode || null) : null,
+        size: APP_DATA ? APP_DATA.size : null, sha256: APP_DATA ? APP_DATA.sha256 : null,
+        downloadUrl: '/download/noor-alsahab-customer.apk', pageUrl: '/download',
+        notes: APP_DATA ? (APP_DATA.notes || '') : '' });
     }
     if ((p === '/api/version' || p === '/api/main-version') && req.method === 'GET') {
       return send(res, 200, { ok: true, app: 'main', version: MAIN_DATA ? MAIN_DATA.version : null,
