@@ -474,6 +474,7 @@ function confirmPageHtml(order) {
 
 /* ---------- public download page + customer app ---------- */
 let APP_DATA=null; try{ APP_DATA=require('./app-data.js'); }catch(e){}
+let PWA=null,PWA_ASSETS=null; try{ PWA=require('./pwa-app.js'); PWA_ASSETS=require('./pwa-assets.js'); }catch(e){}
 function downloadPageHtml(){
   const v=APP_DATA?APP_DATA.version:'1.29';
   const mb=APP_DATA?(APP_DATA.size/1048576).toFixed(1):'1.0';
@@ -490,8 +491,9 @@ h1{margin:6px 0 2px;font-size:30px;color:#0B6FB8}.sub{color:#567;margin:0 0 14px
 <body><div class="wrap"><div class="card">
 <div class="logo">🧺</div><h1>مغاسل نور السحاب</h1>
 <p class="sub">برنامج الزباين — اطلب غسيلك من جوالك</p>
-<a class="btn" href="/download/noor-alsahab-customer.apk">⬇️ تحميل البرنامج مجاناً</a>
-<div class="meta">نسخة ${v} • الحجم ${mb} ميجا • أندرويد</div>
+<a class="btn" href="/download/noor-alsahab-customer.apk">🤖 تحميل للأندرويد مجاناً</a>
+<a class="btn" style="background:#111827" href="/app">🍎 فتح برنامج الآيفون</a>
+<div class="meta">نسخة ${v} • الحجم ${mb} ميجا • أندرويد — والآيفون يفتح من المتصفح ويثبّت على الشاشة الرئيسية</div>
 <div class="feat">
 🚚 استلام وتوصيل من باب البيت<br>
 🎙️ اطلب بصوتك والذكاء يرد عليك صوت<br>
@@ -518,9 +520,45 @@ const server = http.createServer(async (req, res) => {
 
 
     /* public download page + APK (free, no store) */
-    if ((p === '/download' || p === '/app') && (req.method === 'GET' || req.method === 'HEAD')) {
+    if (p === '/download' && (req.method === 'GET' || req.method === 'HEAD')) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
       return res.end(req.method === 'HEAD' ? '' : downloadPageHtml());
+    }
+    /* iPhone PWA customer app */
+    if (PWA && (req.method === 'GET' || req.method === 'HEAD')) {
+      const head = req.method === 'HEAD';
+      if (p === '/app') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+        return res.end(head ? '' : PWA.pwaHtml());
+      }
+      if (p === '/app/manifest.webmanifest') {
+        res.writeHead(200, { 'Content-Type': 'application/manifest+json; charset=utf-8', 'Cache-Control': 'public, max-age=3600' });
+        return res.end(head ? '' : JSON.stringify(PWA.manifest));
+      }
+      if (p === '/app/sw.js') {
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/app' });
+        return res.end(head ? '' : PWA.sw);
+      }
+      const iconMatch = p.match(/^\/app\/icon-(192|512)\.png$/);
+      if (iconMatch && PWA_ASSETS && PWA_ASSETS.icons[iconMatch[1]]) {
+        const buf = Buffer.from(PWA_ASSETS.icons[iconMatch[1]], 'base64');
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=86400' });
+        return res.end(head ? '' : buf);
+      }
+      if (p === '/app/hero.jpg' && PWA_ASSETS) {
+        const buf = Buffer.from(PWA_ASSETS.hero, 'base64');
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=86400' });
+        return res.end(head ? '' : buf);
+      }
+      const imgMatch = p.match(/^\/app\/img\/([A-Za-z0-9_-]+)\.jpg$/);
+      if (imgMatch && PWA_ASSETS) {
+        const b64 = PWA_ASSETS.items[imgMatch[1]] || PWA_ASSETS.items.other;
+        if (b64) {
+          const buf = Buffer.from(b64, 'base64');
+          res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=86400' });
+          return res.end(head ? '' : buf);
+        }
+      }
     }
     if ((p === '/download/noor-alsahab-customer.apk' || p === '/download/app.apk') && (req.method === 'GET' || req.method === 'HEAD')) {
       if (!APP_DATA) return send(res, 404, { ok: false, error: 'البرنامج غير متوفر حالياً' });
