@@ -31,10 +31,86 @@ const { URL } = require('url');
 const PORT = +(process.env.PORT || 3000);
 const ADMIN_KEY = String(process.env.ADMIN_KEY || '').trim();
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'noor-alsahab-data.json');
-const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
-const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
+
+/* Env values are often pasted by hand from the Upstash console, so accept
+ * every shape that paste can take instead of failing on it:
+ *   https://host.upstash.io            "https://host.upstash.io"
+ *   UPSTASH_REDIS_REST_URL="https://…"  (whole line in the VALUE box)
+ *   both KEY="…" lines pasted into one box, values split over lines,
+ *   stray spaces/quotes, a leading "Bearer " on the token, or the URL
+ *   and token swapped between the two boxes.
+ * URLs and tokens never contain whitespace or quotes, so stripping both
+ * is always safe. Anything still unusable disables remote storage
+ * (local fallback) instead of crashing the server. */
+function parseEnvAssignments(raw) {
+  const text = String(raw || '');
+  const found = {};
+  const re = /(UPSTASH_REDIS_REST_URL|UPSTASH_REDIS_REST_TOKEN)\s*=/g;
+  const marks = [];
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    marks.push({ key: m[1], valueStart: re.lastIndex, markStart: m.index });
+  }
+  marks.forEach((mark, i) => {
+    if (mark.key in found) return;
+    const end = i + 1 < marks.length ? marks[i + 1].markStart : text.length;
+    let v = text.slice(mark.valueStart, end).trim();
+    const quote = v[0];
+    if (quote === '"' || quote === "'" || quote === '`') {
+      const close = v.indexOf(quote, 1);
+      if (close > 0) v = v.slice(0, close + 1);
+    }
+    found[mark.key] = v;
+  });
+  return found;
+}
+function cleanEnvValue(raw) {
+  let v = String(raw == null ? '' : raw).trim();
+  v = v.replace(/^export\s+/i, '');
+  v = v.replace(/^Bearer\s+/i, '');
+  // Drop all whitespace (spaces, newlines, tabs) anywhere in the value,
+  // then any quotes left around or inside the edges.
+  v = v.replace(/\s+/g, '');
+  v = v.replace(/^["'`]+/, '').replace(/["'`,;]+$/, '');
+  v = v.replace(/^["'`]+/, '').replace(/["'`,;]+$/, '');
+  return v;
+}
+function cleanUpstashUrl(raw) {
+  let v = cleanEnvValue(raw);
+  const m = v.match(/https?:\/\/[^\s"'`]+/i);
+  if (m) v = m[0];
+  v = v.replace(/["'`,;)\]]+$/, '').replace(/\/+$/, '');
+  try {
+    const u = new URL(v);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return (u.origin + (u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '')));
+  } catch (e) { return ''; }
+}
+function cleanUpstashToken(raw) {
+  const v = cleanEnvValue(raw);
+  // A token usable in an Authorization header: no spaces, quotes or
+  // control characters. Anything else means the paste is not a token.
+  return /^[A-Za-z0-9._\-+/=]+$/.test(v) ? v : '';
+}
+const rawUpstashUrl = process.env.UPSTASH_REDIS_REST_URL || '';
+const rawUpstashToken = process.env.UPSTASH_REDIS_REST_TOKEN || '';
+const pastedAssignments = Object.assign(
+  parseEnvAssignments(rawUpstashToken), parseEnvAssignments(rawUpstashUrl));
+let UPSTASH_URL = cleanUpstashUrl(
+  pastedAssignments.UPSTASH_REDIS_REST_URL != null
+    ? pastedAssignments.UPSTASH_REDIS_REST_URL : rawUpstashUrl);
+let UPSTASH_TOKEN = cleanUpstashToken(
+  pastedAssignments.UPSTASH_REDIS_REST_TOKEN != null
+    ? pastedAssignments.UPSTASH_REDIS_REST_TOKEN : rawUpstashToken);
+if (!UPSTASH_URL && !UPSTASH_TOKEN) {
+  // URL and token swapped between the two boxes.
+  UPSTASH_URL = cleanUpstashUrl(rawUpstashToken);
+  UPSTASH_TOKEN = cleanUpstashToken(rawUpstashUrl);
+}
 const DATA_KEY = String(process.env.DATA_KEY || 'noor-alsahab:db:v1').trim();
-const REMOTE_STORAGE = !!(UPSTASH_URL && UPSTASH_TOKEN);
+/* Mutable: a failed remote load turns this off for the life of the
+ * process, so local fallback data can never overwrite the remote DB. */
+let REMOTE_STORAGE = !!(UPSTASH_URL && UPSTASH_TOKEN);
 const WA_VERIFY_TOKEN = String(process.env.WA_VERIFY_TOKEN || '').trim();
 const SHOP_NAME = process.env.SHOP_NAME || 'مغاسل نور السحاب';
 const MAX_BODY = 3 * 1024 * 1024; // photo + voice notes (base64, size-checked per field)
@@ -111,6 +187,7 @@ async function flushRemote() {
     remoteLastOkAt = new Date().toISOString();
     remoteLastError = '';
   } catch (e) {
+    remoteReady = false;
     remoteLastError = e.message;
     console.error('remote save failed:', e.message);
   } finally {
@@ -473,6 +550,7 @@ const server = http.createServer(async (req, res) => {
         adminConfigured: !!ADMIN_KEY, configVersion: db.configVersion,
         persistentStorage: REMOTE_STORAGE, persistentReady: remoteReady,
         persistentLastOkAt: remoteLastOkAt || null,
+        persistentError: remoteLastError || null,
         orders: db.orders.length, customers: Object.keys(db.customers).length,
         time: new Date().toISOString()
       });
@@ -872,18 +950,25 @@ const server = http.createServer(async (req, res) => {
 async function start() {
   if (REMOTE_STORAGE) {
     let lastError = null;
-    for (let attempt = 1; attempt <= 5; attempt++) {
+    for (let attempt = 1; attempt <= 3; attempt++) {
       try { await loadRemote(); lastError = null; break; }
       catch (e) {
         lastError = e;
         console.error('remote load attempt ' + attempt + ' failed:', e.message);
-        if (attempt < 5) await new Promise(resolve => setTimeout(resolve, attempt * 2000));
+        if (attempt < 3) await new Promise(resolve => setTimeout(resolve, attempt * 1500));
       }
     }
     if (lastError) {
-      // Fail closed: starting empty could overwrite the persistent database.
-      console.error('Persistent storage is configured but could not be loaded; refusing to start empty.');
-      process.exit(1);
+      /* Never exit over remote storage: a bad paste or an Upstash outage
+       * must not take the whole sync server (and download page) down.
+       * Fall back to the local file, and disable remote writes for this
+       * process so fallback data can never overwrite the remote DB.
+       * Fixing the env values and redeploying re-enables it. */
+      REMOTE_STORAGE = false;
+      remoteReady = false;
+      remoteLastError = lastError.message;
+      console.error('Persistent storage could not be loaded (' + lastError.message +
+        '); starting with local storage only, persistentStorage=false.');
     }
   }
   server.listen(PORT, () => {
