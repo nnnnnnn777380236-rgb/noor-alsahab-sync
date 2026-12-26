@@ -352,6 +352,7 @@ function liveDest(o){var m=String(o.coords||db.profile.coords||'').match(/(-?\d{
 function havKm(a,b){var R=6371,r=Math.PI/180,dLa=(b.lat-a.lat)*r,dLn=(b.lng-a.lng)*r;
  var h=Math.sin(dLa/2)*Math.sin(dLa/2)+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(dLn/2)*Math.sin(dLn/2);
  return Math.round(2*R*Math.asin(Math.sqrt(h))*10)/10}
+function toggleMapStyle(){try{localStorage.setItem('mapStyle',(localStorage.getItem('mapStyle')||'sat')==='sat'?'street':'sat')}catch(e){}render()}
 function liveHtml(){var active=(db.lastOrders||[]).filter(function(o){return o.status!=='ملغي'&&stageIdx(o)<9});
  var h='<h2>🗺️ تتبع مباشر لايف</h2><button class="primary full" onclick="refreshMe()">🔄 تحديث التتبع الآن</button><div style="height:9px"></div>';
  if(!db.profile.phone)h+='<div class="note">اكتب رقم جوالك في حسابي عشان تظهر طلباتك وتتبع الموصل.</div>';
@@ -365,7 +366,8 @@ function liveHtml(){var active=(db.lastOrders||[]).filter(function(o){return o.s
   var age=dl.ts?Math.max(0,Math.round((Date.now()-new Date(dl.ts).getTime())/1000)):null;
   var ageTxt=age==null?'بانتظار الموقع':age<45?'الآن 🟢':age<120?'قبل دقيقة':'قبل '+Math.round(age/60)+' دقيقة';
   var bbox=sharing?[(+dl.lng-.02),(+dl.lat-.015),(+dl.lng+.02),(+dl.lat+.015)].join(','):'';
-  var map=sharing?'<iframe class="liveMap" loading="lazy" src="https://www.openstreetmap.org/export/embed.html?bbox='+bbox+'&layer=mapnik&marker='+dl.lat+','+dl.lng+'"></iframe>'
+  var mapStyle=(function(){try{return localStorage.getItem('mapStyle')||'sat'}catch(e){return 'sat'}})();
+  var map=sharing?'<div style="position:relative"><iframe class="liveMap" loading="lazy" src="https://maps.google.com/maps?q='+dl.lat+','+dl.lng+'&t='+(mapStyle==='sat'?'k':'m')+'&z=15&output=embed"></iframe><button onclick="toggleMapStyle()" style="position:absolute;top:8px;left:8px;background:#111827;color:#fff;border:2px solid #fff;border-radius:999px;padding:7px 13px;font-weight:900">'+(mapStyle==='sat'?'🗺️ شوارع':'🛰️ قمر صناعي')+'</button></div>'
    :'<div class="liveWait">'+(idx===2||idx===8?'🚚 الموصل في الطريق إليك<br>بانتظار مشاركة موقعه المباشر…':'⏳ بانتظار خروج الموصل ومشاركة موقعه المباشر…<br>طلبك في مرحلة: '+esc(STAGES[idx]))
    +'<br>بتظهر الخريطة اللايف هنا أول ما يبدأ يشارك موقعه، وبتتحدث كل 10 ثوانٍ.</div>';
   var pct=Math.round((idx+1)/STAGES.length*100);
