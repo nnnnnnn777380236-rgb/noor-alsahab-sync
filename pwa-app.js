@@ -214,7 +214,7 @@ function checkVerificationStatus(silent){
  .catch(function(){if(!silent){msg='⚠️ تعذر الاتصال بالمغسلة الحين، طلب التأكيد محفوظ عندك.';msgOk=false;render()}return false})}
 setInterval(function(){if(document.visibilityState==='visible'&&verifyPending()&&db.verification.sent)checkVerificationStatus(true)},10000);
 document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible'&&verifyPending())checkVerificationStatus(true)});
-function loadConfig(){return api('/api/config').then(function(d){cfg=d.config;
+function loadConfig(){return api('/api/config').then(function(d){cfg=d.config;if(cfg&&cfg.items)cfg.items=cfg.items.slice().sort(function(x,y){var px=x.pinned?0:1,py=y.pinned?0:1;if(px!==py)return px-py;return (x.order==null?9999:x.order)-(y.order==null?9999:y.order)});
  document.getElementById('bizName').textContent=cfg.bizName||'مغاسل نور السحاب';
  if(!form.area&&cfg.delivery&&cfg.delivery.areas&&cfg.delivery.areas[0])form.area=cfg.delivery.areas[0].name;
  render()}).catch(function(e){document.getElementById('app').innerHTML='<div class="err">تعذر تحميل الأسعار: '+esc(e.message)+'</div><button class="primary full" onclick="loadConfig()">حاول مرة ثانية</button>';renderNav()})}
