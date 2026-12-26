@@ -256,6 +256,8 @@ function loyaltyCfg() {
     firstBonus: Math.max(0, Math.round(num(c.firstBonus, 50)))
   };
 }
+function freshDriverLocation(){ const list=Object.values(db.driverLocations||{}).filter(l=>l&&l.sharing&&l.lat&&l.lng); list.sort((a,b)=>String(b.ts).localeCompare(String(a.ts))); const l=list[0]; if(!l) return null; if(Date.now()-Date.parse(l.ts)>10*60*1000) return null; return {lat:l.lat,lng:l.lng,ts:l.ts,driverName:l.driverName||'',sharing:true}; }
+function withDriverLocation(orders){ const fresh=freshDriverLocation(); return orders.map(o=>{ const c=Object.assign({},o); const active=!['تم التسليم','ملغي'].includes(c.status)&&c.trackingStage!=='تم التسليم'; if(active&&fresh&&(!c.driverLocation||!c.driverLocation.sharing||String(fresh.ts)>String(c.driverLocation.ts||''))) c.driverLocation=fresh; return c; }); }
 function publicCustomer(c) {
   return {
     phone: c.phone, name: c.name || '', code: c.code || '',
@@ -857,11 +859,11 @@ const server = http.createServer(async (req, res) => {
       if (!c) return send(res, 401, { ok: false, error: 'اكتب رقم جوالك أولاً' });
 
       if (p === '/api/customer/me' && req.method === 'GET') {
-        const orders = db.orders.filter(o => o.phone === c.phone).slice(-50).reverse();
+        const orders = withDriverLocation(db.orders.filter(o => o.phone === c.phone).slice(-50).reverse());
         return send(res, 200, { ok: true, customer: publicCustomer(c), orders });
       }
       if (p === '/api/customer/orders' && req.method === 'GET') {
-        const orders = db.orders.filter(o => o.phone === c.phone).slice(-50).reverse();
+        const orders = withDriverLocation(db.orders.filter(o => o.phone === c.phone).slice(-50).reverse());
         return send(res, 200, { ok: true, orders });
       }
       if (p === '/api/customer/orders' && req.method === 'POST') {
@@ -1113,8 +1115,10 @@ const server = http.createServer(async (req, res) => {
           lat: num(body.lat), lng: num(body.lng), sharing: !!body.sharing,
           orderId: str(body.orderId, 60), ts: new Date().toISOString() };
         if (loc.driverId) db.driverLocations[loc.driverId] = loc;
-        if (loc.orderId) { const ord = db.orders.find(o => o.id === loc.orderId);
-          if (ord) { ord.driverLocation = { lat: loc.lat, lng: loc.lng, ts: loc.ts, driverName: loc.driverName, sharing: loc.sharing }; ord.updatedAt = loc.ts; } }
+        // Attach to every active order: assignment may be missing/mismatched,
+        // but a sharing driver must reach the customer live map.
+        db.orders.forEach(ord=>{ const active=!['تم التسليم','ملغي'].includes(ord.status)&&ord.trackingStage!=='تم التسليم';
+          if(active&&(loc.sharing||loc.orderId===ord.id)){ ord.driverLocation={lat:loc.lat,lng:loc.lng,ts:loc.ts,driverName:loc.driverName,sharing:loc.sharing}; ord.updatedAt=loc.ts; } });
         save(); // coalesce frequent GPS updates before writing persistent storage
         return send(res, 200, { ok: true, location: loc });
       }
