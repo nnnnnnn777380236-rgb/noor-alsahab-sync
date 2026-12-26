@@ -104,7 +104,7 @@ const DATA_KEY = String(process.env.DATA_KEY || 'noor-alsahab:db:v1').trim();
 let REMOTE_STORAGE = !!(UPSTASH_URL && UPSTASH_TOKEN);
 const WA_VERIFY_TOKEN = String(process.env.WA_VERIFY_TOKEN || '').trim();
 const SHOP_NAME = process.env.SHOP_NAME || 'مغاسل نور السحاب';
-const MAX_BODY = 3 * 1024 * 1024; // photo + voice notes (base64, size-checked per field)
+const MAX_BODY = 10 * 1024 * 1024; // full main-app backup incl. images // photo + voice notes (base64, size-checked per field)
 
 function normalizeDb(d) {
   if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
@@ -116,10 +116,12 @@ function normalizeDb(d) {
   d.driverLocations = (d.driverLocations && typeof d.driverLocations === 'object') ? d.driverLocations : {};
   d.verifications = Array.isArray(d.verifications) ? d.verifications : [];
   d.seq = d.seq || 1; d.bagSeq = d.bagSeq || 25;
+  d.mainBackup = (d.mainBackup && typeof d.mainBackup === 'object') ? d.mainBackup : null;
+  d.mainBackupArchive = Array.isArray(d.mainBackupArchive) ? d.mainBackupArchive : [];
   return d;
 }
 function emptyDb() {
-  return { config: null, configVersion: 0, customers: {}, orders: [], messages: [], driverLocations: {}, verifications: [], seq: 1, bagSeq: 25 };
+  return { config: null, configVersion: 0, customers: {}, orders: [], messages: [], driverLocations: {}, verifications: [], seq: 1, bagSeq: 25, mainBackup: null, mainBackupArchive: [] };
 }
 function load() {
   try {
@@ -724,6 +726,9 @@ const server = http.createServer(async (req, res) => {
         persistentLastOkAt: remoteLastOkAt || null,
         persistentError: remoteLastError || null,
         orders: db.orders.length, customers: Object.keys(db.customers).length,
+        backupUpdatedAt: db.mainBackup ? db.mainBackup.updatedAt : null,
+        backupOrders: db.mainBackup ? db.mainBackup.orders : 0,
+        backupArchive: (db.mainBackupArchive || []).length,
         pendingVerifications: (db.verifications || []).filter(v => v.status === 'pending' && new Date(v.expiresAt).getTime() > Date.now()).length,
         time: new Date().toISOString()
       });
@@ -959,6 +964,56 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/api/admin/config' && req.method === 'GET') {
         return send(res, 200, { ok: true, version: db.configVersion, config: db.config });
+      }
+
+      /* ---- lifetime backup of the whole main-app data (never deleted) ----
+       * The main app auto-uploads its full local data after changes.
+       * Latest backup + daily archive snapshots live in the persistent
+       * (Upstash) database. An empty/shrunk upload never overwrites a
+       * fuller backup, so a fresh/reset phone cannot wipe the lifetime
+       * copy. Secrets are stripped by the app before upload. */
+      if (p === '/api/admin/backup' && req.method === 'POST') {
+        const data = body.data;
+        if (!data || typeof data !== 'object' || !Array.isArray(data.orders)) {
+          return send(res, 400, { ok: false, error: 'بيانات النسخة الاحتياطية غير صحيحة' });
+        }
+        const prev = db.mainBackup;
+        const prevOrders = prev ? (prev.orders || 0) : 0;
+        // Block a fresh/reset phone wiping the lifetime copy, but allow a
+        // normal small shrink (deleting a test order) when numbering has
+        // clearly progressed or a new invoice epoch started.
+        const progressed = (+data.seq || 1) >= ((prev && prev.seq) || 1)
+          || (+data.invoiceEpoch || 1) > ((prev && prev.epoch) || 1);
+        if (prev && data.orders.length < prevOrders && !progressed && !body.force) {
+          return send(res, 409, { ok: false, error: 'النسخة الجديدة أصغر من المحفوظة — ما استبدلتها حمايةً لبياناتك', backupOrders: prevOrders, updatedAt: prev.updatedAt });
+        }
+        const raw = JSON.stringify(data);
+        const hash = crypto.createHash('sha256').update(raw).digest('hex');
+        if (prev && prev.hash === hash) {
+          return send(res, 200, { ok: true, unchanged: true, updatedAt: prev.updatedAt, orders: prev.orders, archive: db.mainBackupArchive.length });
+        }
+        const now = new Date();
+        if (prev && prev.data) {
+          const lastArch = db.mainBackupArchive[db.mainBackupArchive.length - 1];
+          const dayChanged = String(prev.updatedAt || '').slice(0, 10) !== now.toISOString().slice(0, 10);
+          if (body.archiveNow || dayChanged || !lastArch) {
+            db.mainBackupArchive.push({ archivedAt: now.toISOString(), updatedAt: prev.updatedAt, hash: prev.hash, size: prev.size, orders: prev.orders, data: prev.data });
+            if (db.mainBackupArchive.length > 90) db.mainBackupArchive = db.mainBackupArchive.slice(-90);
+          }
+        }
+        db.mainBackup = { updatedAt: now.toISOString(), hash, size: Buffer.byteLength(raw), orders: data.orders.length, seq: +data.seq || 1, epoch: +data.invoiceEpoch || 1, device: str(body.device, 80), data };
+        saveNow();
+        return send(res, 200, { ok: true, updatedAt: db.mainBackup.updatedAt, orders: db.mainBackup.orders, size: db.mainBackup.size, archive: db.mainBackupArchive.length, persistentStorage: REMOTE_STORAGE });
+      }
+      if (p === '/api/admin/backup' && req.method === 'GET') {
+        const meta = b => b ? { updatedAt: b.updatedAt, hash: b.hash, size: b.size, orders: b.orders, archivedAt: b.archivedAt || null } : null;
+        if (url.searchParams.get('meta') === '1') {
+          return send(res, 200, { ok: true, backup: meta(db.mainBackup), archive: db.mainBackupArchive.map(meta), persistentStorage: REMOTE_STORAGE });
+        }
+        const ai = url.searchParams.get('archive');
+        const src = ai != null ? db.mainBackupArchive[+ai] : db.mainBackup;
+        if (!src || !src.data) return send(res, 404, { ok: false, error: 'ما فيه نسخة احتياطية محفوظة على السيرفر بعد' });
+        return send(res, 200, { ok: true, backup: meta(src), data: src.data });
       }
 
       if (p === '/api/admin/pickups' && req.method === 'GET') {
