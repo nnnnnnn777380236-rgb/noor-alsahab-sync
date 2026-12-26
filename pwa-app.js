@@ -99,7 +99,17 @@ h2{font-size:20px;margin:14px 2px 10px;color:#073b5c}
 .full{width:100%}.rowB{display:flex;justify-content:space-between;align-items:center;gap:8px}
 </style></head><body>
 <header><img class="hero" src="/app/hero.jpg" alt=""><div class="shade"></div>
+<button type="button" onclick="pwaCheckUpdate()" style="position:absolute;top:10px;right:10px;z-index:3;background:#dc2626;color:#fff;border:2px solid #fff;border-radius:999px;padding:9px 16px;font-size:15px;font-weight:900;box-shadow:0 4px 14px rgba(0,0,0,.35)">🔄 تحديث</button>
+<button type="button" onclick="pwaAiOpen()" style="position:absolute;top:10px;left:10px;z-index:3;background:#6d28d9;color:#fff;border:2px solid #fff;border-radius:999px;padding:9px 16px;font-size:15px;font-weight:900;box-shadow:0 4px 14px rgba(0,0,0,.35)">🤖 الذكاء الاصطناعي</button>
 <div class="ttl"><h1 id="bizName">مغاسل نور السحاب</h1><p>اضغط المربعات لاختيار عدة قطع في نفس الشاشة</p></div></header>
+<div id="pwaAiBox" style="display:none;position:fixed;inset:0;z-index:3000;background:rgba(4,45,70,.72);align-items:flex-end;justify-content:center">
+<div style="background:#fff;border-radius:22px 22px 0 0;padding:18px;max-width:560px;width:100%;max-height:88vh;overflow:auto">
+<div class="rowB"><h2 style="margin:0">🤖 مساعد نور السحاب</h2><button onclick="pwaAiClose()">✖ إغلاق</button></div>
+<div class="meta">كلّمني بصوتك أو اكتب، وأرد عليك صوت. مثال: «كم سعر الثوب؟» أو «أبغا ثوبين غسيل وكوي».</div>
+<div id="pwaAiLog" style="margin:10px 0;line-height:1.9"></div>
+<div style="display:flex;gap:8px"><button id="pwaAiMic" onclick="pwaAiMic()" style="flex:1;background:#16a34a;color:#fff;border:0;border-radius:14px;padding:15px;font-size:18px;font-weight:900">🎙️ كلّمني</button></div>
+<div style="display:flex;gap:8px;margin-top:8px"><input id="pwaAiIn" placeholder="اكتب سؤالك أو طلبك…" style="flex:1" onkeydown="if(event.key==='Enter')pwaAiSend()"><button class="primary" onclick="pwaAiSend()">إرسال</button></div>
+</div></div>
 <div id="sticky"></div><main id="app"><div class="empty">جارٍ تحميل الأصناف والأسعار…</div></main><nav id="nav"></nav>
 <script>
 var cfg=null,page='items',cat='الكل',query='',openMenu=null,msg='',msgOk=false;
@@ -385,6 +395,61 @@ document.addEventListener('click',function(e){if(openMenu&&!e.target.closest('.s
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/app/sw.js').catch(function(){});
 loadConfig();if(db.profile.phone)setTimeout(function(){refreshMe();checkVerificationStatus(true)},800);
 setInterval(function(){if(page==='orders')refreshMe()},15000);
+
+/* v1.32 iPhone: زر تحديث + ذكاء صوتي أعلى الصفحة */
+function pwaCheckUpdate(){
+  if(!confirm('🔄 التحقق من التحديث؟\nنسخة الآيفون تتحدث تلقائياً، وبنعيد تحميل أحدث نسخة الحين.'))return;
+  try{if(window.caches&&caches.keys)caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k)})})}catch(e){}
+  setTimeout(function(){location.replace(location.pathname+'?v='+Date.now())},350);
+}
+function pwaAiOpen(){var b=document.getElementById('pwaAiBox');b.style.display='flex';
+  if(!document.getElementById('pwaAiLog').innerHTML)pwaAiSay('هلا وغلا بك في مغاسل نور السحاب 🧺 اضغط «كلّمني» وقل طلبك، مثال: أبغا ثوبين غسيل وكوي، أو اسألني عن الأسعار والنقاط وحالة طلبك.');}
+function pwaAiClose(){document.getElementById('pwaAiBox').style.display='none';try{speechSynthesis.cancel()}catch(e){}}
+function pwaAiLog(who,text){var l=document.getElementById('pwaAiLog');
+  l.innerHTML+='<div style="background:'+(who==='me'?'#e0f2fe':'#f0fdf4')+';border-radius:14px;padding:10px 12px;margin:6px 0"><b>'+(who==='me'?'أنت':'🤖 الذكاء')+':</b> '+esc(text)+'</div>';
+  l.scrollTop=l.scrollHeight;}
+function pwaAiSay(text){pwaAiLog('bot',text);
+  try{var u=new SpeechSynthesisUtterance(text);u.lang='ar-SA';speechSynthesis.cancel();speechSynthesis.speak(u)}catch(e){}}
+function pwaAiAnswer(raw){
+  var t=String(raw||'').trim();if(!t)return;
+  pwaAiLog('me',t);
+  var items=(cfg&&cfg.items)||[];
+  // طلب بالصوت: صنف + عدد
+  var added=[];
+  items.forEach(function(it){
+    if(t.indexOf(it.name)>-1){
+      var qty=1;var m=t.match(new RegExp('(\\d+)\\s*'+it.name))||t.match(new RegExp(it.name+'\\s*(\\d+)'));
+      if(m)qty=Math.min(50,+m[1]||1);
+      if(/ثوبين|شماغين|عبايتين|قطعتين/.test(t)&&qty===1)qty=2;
+      var svcId=/كوي/.test(t)&&/غسيل/.test(t)?'wash_iron':(/كوي/.test(t)?'ironing':'normal');
+      var price=priceOf(it,svcId);
+      var line=db.cart.filter(function(l){return l.piece===it.name&&l.service===svcId})[0];
+      if(line)line.qty+=qty;else db.cart.push({piece:it.name,service:svcId,qty:qty,price:price});
+      added.push(it.name+' × '+qty);
+    }});
+  if(added.length&&/ابغا|أبغا|ابغى|أبغى|طلب|ضيف|أضيف/.test(t)){save();render();
+    pwaAiSay('تمام ✅ أضفت لسلتك: '+added.join('، ')+'. المجموع '+money(cartTotal())+'. اضغط إغلاق وكمل إتمام الطلب من السلة.');return;}
+  var priced=items.filter(function(it){return t.indexOf(it.name)>-1})[0];
+  if(priced){pwaAiSay('سعر '+priced.name+' غسيل عادي '+money(priceOf(priced,'normal'))+'، وغسيل وكوي '+money(priceOf(priced,'wash_iron'))+'.');return;}
+  if(/نقاط|نقطه|نقطة/.test(t)){var pts=(db.customer&&db.customer.points)||0;
+    pwaAiSay('عندك '+pts+' نقطة. كل غسيل بـ100 ريال يجمع لك رصيد نقاط 10 ريال.');return;}
+  if(/طلب|حاله|حالة|وين|جاهز/.test(t)){var o=(db.lastOrders||[])[0];
+    pwaAiSay(o?('آخر طلب لك حالته: '+(o.trackingStage||o.status||'قيد المعالجة')+'. التفاصيل في تبويب طلباتي.'):'ما عندك طلبات ظاهرة الحين. اطلب من الرئيسية وبتابعك هنا.');return;}
+  if(/توصيل|رسوم|استلام/.test(t)){pwaAiSay('عندنا استلام وتوصيل من البيت، والرسوم تظهر لك في إتمام الطلب حسب الحي قبل ما ترسل.');return;}
+  if(/سعر|اسعار|أسعار|كم/.test(t)){pwaAiSay('الأسعار ظاهرة تحت كل صنف في الرئيسية، واسألني عن صنف بعينه مثل: كم سعر الثوب؟');return;}
+  pwaAiSay('سمعتك، بس ما فهمت طلبك زين. جرّب: «أبغا ثوبين غسيل وكوي» أو «كم سعر العباية؟»، أو كلّم المغسلة واتساب من حسابي.');
+}
+function pwaAiSend(){var i=document.getElementById('pwaAiIn');var v=i.value;i.value='';pwaAiAnswer(v)}
+function pwaAiMic(){
+  var SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){pwaAiSay('التعرف الصوتي ما يشتغل في هذا المتصفح، اكتب طلبك في المربع تحت.');return;}
+  var r=new SR();r.lang='ar-SA';r.interimResults=false;
+  var b=document.getElementById('pwaAiMic');b.textContent='🎙️ أسمعك الحين… قل طلبك';
+  r.onresult=function(e){b.textContent='🎙️ كلّمني';pwaAiAnswer(e.results[0][0].transcript)};
+  r.onerror=function(){b.textContent='🎙️ كلّمني';pwaAiSay('ما سمعت كلام واضح، جرّب مرة ثانية أو اكتب طلبك.')};
+  r.onend=function(){b.textContent='🎙️ كلّمني'};
+  try{r.start()}catch(e){b.textContent='🎙️ كلّمني'}
+}
 </script></body></html>`;
 }
 module.exports = { manifest, sw, pwaHtml };
