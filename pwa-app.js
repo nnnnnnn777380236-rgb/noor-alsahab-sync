@@ -11,7 +11,7 @@ const manifest = {
   ]
 };
 const sw = `
-const C='noor-pwa-v2';
+const C='noor-pwa-v3-live';
 self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(['/app','/app/manifest.webmanifest','/app/icon-192.png'])).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(clients.claim())});
 self.addEventListener('fetch',e=>{
@@ -97,6 +97,14 @@ nav button.gold{background:linear-gradient(180deg,#f6c453,#d99a16);color:#fff;bo
 .prog{height:12px;background:#dbeafe;border-radius:8px;overflow:hidden;margin:10px 0}.prog i{display:block;height:100%;background:linear-gradient(90deg,#0891b2,#22c55e)}
 h2{font-size:20px;margin:14px 2px 10px;color:#073b5c}
 .full{width:100%}.rowB{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.liveHero{background:linear-gradient(180deg,#fff5f5,#fff);border:3px solid #ef4444;border-radius:20px;padding:13px;margin:4px 0 14px;box-shadow:0 10px 28px rgba(239,68,68,.28)}
+.liveBadge{background:#dc2626;color:#fff;font-weight:900;font-size:19px;padding:6px 16px;border-radius:999px;animation:livePulse 1.2s infinite}
+@keyframes livePulse{0%,100%{transform:scale(1)}50%{transform:scale(1.07);opacity:.82}}
+.liveTitle{font-size:19px;font-weight:900;color:#991b1b}.liveSub{color:#7f1d1d;font-size:13.5px;font-weight:700;line-height:1.7}
+.liveMap{width:100%;height:340px;border:3px solid #fca5a5;border-radius:16px;margin:11px 0 9px;background:#e0f2fe}
+.liveWait{padding:26px 14px;text-align:center;color:#991b1b;font-weight:900;line-height:2;background:#fff;border:2px dashed #fca5a5;border-radius:16px;margin:11px 0 9px}
+.liveStats{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:8px 0}.liveStat{background:#fff;border:1.5px solid #fecaca;border-radius:13px;padding:8px 6px;text-align:center}.liveStat .k{font-size:12px;color:#991b1b;font-weight:800}.liveStat .v{font-size:17px;font-weight:900;color:#073b5c}
+.liveBtn{width:100%;background:linear-gradient(135deg,#dc2626,#ef4444);color:#fff;font-size:18px;font-weight:900;border-radius:16px;padding:14px;margin:0 0 9px}
 </style></head><body>
 <header><img class="hero" src="/app/hero.jpg" alt=""><div class="shade"></div>
 <button type="button" onclick="pwaCheckUpdate()" style="position:absolute;top:10px;right:10px;z-index:3;background:#dc2626;color:#fff;border:2px solid #fff;border-radius:999px;padding:9px 16px;font-size:15px;font-weight:900;box-shadow:0 4px 14px rgba(0,0,0,.35)">🔄 تحديث</button>
@@ -226,7 +234,8 @@ function tileMenu(name){var idx=-1;db.cart.forEach(function(l,i){if(l.piece===na
 function toggleMenu(key){openMenu=(openMenu===key?null:key);render()}
 function itemsHtml(){var items=(cfg.items||[]).filter(function(i){return(cat==='الكل'||i.cat===cat)&&(!query||i.name.indexOf(query)>=0)});
  var cats=['الكل'];(cfg.items||[]).forEach(function(i){if(i.cat&&cats.indexOf(i.cat)<0)cats.push(i.cat)});
- var h='<input placeholder="🔍 ابحث عن صنف" value="'+esc(query)+'" oninput="query=this.value;renderItemsOnly()">';
+ var h='<button class="liveBtn" onclick="go(\\'live\\')">🗺️ تتبع مباشر لايف — وين وصل الموصل؟ 🔴</button>';
+ h+='<input placeholder="🔍 ابحث عن صنف" value="'+esc(query)+'" oninput="query=this.value;renderItemsOnly()">';
  h+='<div class="chips">'+cats.map(function(c){return '<button class="'+(cat===c?'on':'')+'" onclick="cat=\\''+esc(c)+'\\';render()">'+esc(c)+'</button>'}).join('')+'</div>';
  h+='<div id="grid">'+items.map(function(it){var q=cartQty(it.name);var idx=tileMenu(it.name);var cur=idx>=0?db.cart[idx].service:'normal';
   return '<div class="tile'+(q?' sel':'')+'"><div class="hanger">🪝</div>'+(q?'<div class="qbadge">'+q+'</div>':'')+
@@ -338,7 +347,41 @@ function stageIdx(o){var s=o.trackingStage||o.status||'';
 function stageTimes(o){var times={};(o.statusHistory||[]).forEach(function(h){
  var idx=stageIdx({status:h.status,trackingStage:h.trackingStage||''});
  if(times[idx]==null&&h.ts)times[idx]=h.ts});return times}
-function ordersHtml(){var h='<div class="rowB"><h2>👕 طلباتي وتتبع ملابسي</h2><button onclick="refreshMe()">🔄 تحديث</button></div>';
+function liveDest(o){var m=String(o.coords||db.profile.coords||'').match(/(-?\d{1,3}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/);
+ return m?{lat:+m[1],lng:+m[2]}:{lat:24.739008,lng:46.667796}}
+function havKm(a,b){var R=6371,r=Math.PI/180,dLa=(b.lat-a.lat)*r,dLn=(b.lng-a.lng)*r;
+ var h=Math.sin(dLa/2)*Math.sin(dLa/2)+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(dLn/2)*Math.sin(dLn/2);
+ return Math.round(2*R*Math.asin(Math.sqrt(h))*10)/10}
+function liveHtml(){var active=(db.lastOrders||[]).filter(function(o){return o.status!=='ملغي'&&stageIdx(o)<9});
+ var h='<h2>🗺️ تتبع مباشر لايف</h2><button class="primary full" onclick="refreshMe()">🔄 تحديث التتبع الآن</button><div style="height:9px"></div>';
+ if(!db.profile.phone)h+='<div class="note">اكتب رقم جوالك في حسابي عشان تظهر طلباتك وتتبع الموصل.</div>';
+ if(!active.length)return h+'<div class="liveHero"><span class="liveBadge">🔴 لايف</span> <span class="liveTitle">🗺️ تتبع مباشر لايف</span>'
+  +'<div class="liveWait">⏳ بانتظار طلبك القادم…<br>أول ما تطلب ويخرج الموصل، بتظهر خريطته هنا مباشرة ويتحرك قدامك مع وقت الوصول المتوقع.</div>'
+  +'<button class="primary full" onclick="go(\'items\')">🧺 اطلب الحين</button></div>';
+ return h+active.map(function(o){var idx=stageIdx(o),dl=o.driverLocation||{};
+  var sharing=!!(dl.sharing&&dl.lat!=null&&dl.lng!=null);
+  var dest=liveDest(o),dist=sharing?havKm(dest,{lat:+dl.lat,lng:+dl.lng}):null;
+  var eta=dist!=null?Math.max(1,Math.round(dist/30*60)):null;
+  var age=dl.ts?Math.max(0,Math.round((Date.now()-new Date(dl.ts).getTime())/1000)):null;
+  var ageTxt=age==null?'بانتظار الموقع':age<45?'الآن 🟢':age<120?'قبل دقيقة':'قبل '+Math.round(age/60)+' دقيقة';
+  var bbox=sharing?[(+dl.lng-.02),(+dl.lat-.015),(+dl.lng+.02),(+dl.lat+.015)].join(','):'';
+  var map=sharing?'<iframe class="liveMap" loading="lazy" src="https://www.openstreetmap.org/export/embed.html?bbox='+bbox+'&layer=mapnik&marker='+dl.lat+','+dl.lng+'"></iframe>'
+   :'<div class="liveWait">'+(idx===2||idx===8?'🚚 الموصل في الطريق إليك<br>بانتظار مشاركة موقعه المباشر…':'⏳ بانتظار خروج الموصل ومشاركة موقعه المباشر…<br>طلبك في مرحلة: '+esc(STAGES[idx]))
+   +'<br>بتظهر الخريطة اللايف هنا أول ما يبدأ يشارك موقعه، وبتتحدث كل 10 ثوانٍ.</div>';
+  var pct=Math.round((idx+1)/STAGES.length*100);
+  return '<div class="liveHero"><div class="rowB"><span class="liveBadge">🔴 لايف</span><span class="liveTitle">'+(sharing||idx===2||idx===8?'🚚 الموصل في الطريق':'🗺️ تتبع مباشر لايف')+'</span></div>'
+  +'<div class="liveSub">طلب #'+esc(o.no)+' • '+esc(STAGES[idx])+(dl.driverName?' • الموصل: '+esc(dl.driverName):'')+'</div>'
+  +map
+  +'<div class="liveStats"><div class="liveStat"><div class="k">⏱️ الوصول المتوقع</div><div class="v">'+(eta!=null?eta+' دقيقة':'—')+'</div></div>'
+  +'<div class="liveStat"><div class="k">📏 المسافة عنك</div><div class="v">'+(dist!=null?dist+' كم':'—')+'</div></div>'
+  +'<div class="liveStat"><div class="k">🕐 آخر تحديث للموقع</div><div class="v">'+ageTxt+'</div></div></div>'
+  +(sharing?'<a href="https://maps.google.com/?q='+dl.lat+','+dl.lng+'" target="_blank"><button class="primary full">🗺️ افتح موقع الموصل في خرائط Google</button></a>':'')
+  +'<div class="prog"><i style="width:'+pct+'%"></i></div>'
+  +STAGES.map(function(st,i){var tm=stageTimes(o)[i];
+    return '<div class="tlStep '+(i<idx?'done':i===idx?'now':'')+'"><div class="tlDot">'+(i<idx?'✓':i===idx?'●':'○')+'</div><div class="st">'+st+(i===idx?' — ملابسك هنا الآن 📍':'')+(tm?'<div class="meta">'+esc(new Date(tm).toLocaleString('ar'))+'</div>':'')+'</div></div>'}).join('')
+  +'</div>'}).join('')
+  +'<div class="meta">يتحدث موقع الموصل والمراحل تلقائياً كل 10 ثوانٍ وأنت فاتح البرنامج. الخريطة تتحرك إذا الموصل يشارك موقعه وبرنامجه مفتوح وبإذن الموقع وGPS وإنترنت.</div>'}
+function ordersHtml(){var h='<button class="liveBtn" onclick="go(\\'live\\')">🗺️ تتبع مباشر لايف 🔴</button><div class="rowB"><h2>👕 طلباتي وتتبع ملابسي</h2><button onclick="refreshMe()">🔄 تحديث</button></div>';
  if(!db.profile.phone)h+='<div class="note">اكتب رقم جوالك في حسابي عشان تظهر طلباتك ونقاطك.</div>';
  if(db.unsent)h+='<div class="err">⚠️ عندك طلب لم يُرسل بعد <button onclick="go(\\'cart\\')">إعادة الإرسال</button></div>';
  if(!db.lastOrders.length)return h+'<div class="empty">ما عندك طلبات بعد</div>';
@@ -375,26 +418,27 @@ function accountHtml(){var standalone=window.navigator.standalone||window.matchM
 function saveAccount(){db.profile.name=document.getElementById('aName').value.trim();
  db.profile.phone=document.getElementById('aPhone').value.replace(/[^0-9+]/g,'');
  db.profile.address=document.getElementById('aAddr').value.trim();save();msg='✅ انحفظ حسابك';msgOk=true;refreshMe();render()}
-function go(p){page=p;openMenu=null;window.scrollTo(0,0);render();if(p==='orders'||p==='points')refreshMe()}
+function go(p){page=p;openMenu=null;window.scrollTo(0,0);render();if(p==='orders'||p==='live'||p==='points')refreshMe()}
 function renderSticky(){var st=document.getElementById('sticky');var n=cartCount();
  if(page==='items'&&n){st.style.display='flex';st.innerHTML='<div class="inf">اخترت '+n+' قطعة<br>المجموع '+money(cartTotal())+'</div><button onclick="go(\\'cart\\')">إتمام الطلب</button>'}
  else st.style.display='none'}
 function renderNav(){var n=cartCount();
  document.getElementById('nav').innerHTML=
  '<button class="'+(page==='items'?'on':'')+'" onclick="go(\\'items\\')">🏠<br>الرئيسية</button>'+
- '<button class="'+(page==='orders'?'on':'')+'" onclick="go(\\'orders\\')">👕<br>طلباتي</button>'+
+  '<button class="'+(page==='orders'?'on':'')+'" onclick="go(\\'orders\\')">👕<br>طلباتي</button>'+
+ '<button class="'+(page==='live'?'on':'')+'" onclick="go(\\'live\\')">🗺️<br>تتبع لايف</button>'+
  '<button class="gold" onclick="go(\\'cart\\')">🧺<br>السلة'+(n?'<span class="bdg">'+n+'</span>':'')+'</button>'+
  '<button class="'+(page==='points'?'on':'')+'" onclick="go(\\'points\\')">⭐<br>نقاطي</button>'+
  '<button class="'+(page==='account'?'on':'')+'" onclick="go(\\'account\\')">👤<br>حسابي</button>'}
 function render(){if(!cfg){renderNav();return}
  var h=msg?'<div class="'+(msgOk?'ok':'err')+'">'+esc(msg)+'</div>':'';
  if(page==='items')h+=itemsHtml();else if(page==='cart')h+=cartHtml();
- else if(page==='orders')h+=ordersHtml();else if(page==='points')h+=pointsHtml();else h+=accountHtml();
+ else if(page==='orders')h+=ordersHtml();else if(page==='live')h+=liveHtml();else if(page==='points')h+=pointsHtml();else h+=accountHtml();
  document.getElementById('app').innerHTML=h;renderNav();renderSticky()}
 document.addEventListener('click',function(e){if(openMenu&&!e.target.closest('.svcWrap')){openMenu=null;render()}});
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/app/sw.js').catch(function(){});
 loadConfig();if(db.profile.phone)setTimeout(function(){refreshMe();checkVerificationStatus(true)},800);
-setInterval(function(){if(page==='orders')refreshMe()},15000);
+setInterval(function(){if(page==='orders'||page==='live')refreshMe()},10000);
 
 /* v1.32 iPhone: زر تحديث + ذكاء صوتي أعلى الصفحة */
 function pwaCheckUpdate(){
