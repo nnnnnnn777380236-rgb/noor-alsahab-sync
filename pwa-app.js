@@ -438,7 +438,7 @@ function render(){if(!cfg){renderNav();return}
 document.addEventListener('click',function(e){if(openMenu&&!e.target.closest('.svcWrap')){openMenu=null;render()}});
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/app/sw.js').catch(function(){});
 loadConfig();if(db.profile.phone)setTimeout(function(){refreshMe();checkVerificationStatus(true)},800);
-setInterval(function(){if(page==='orders'||page==='live')refreshMe()},10000);
+setInterval(function(){if(page==='orders'||page==='live')refreshMe()},4000);
 
 /* v1.32 iPhone: زر تحديث + ذكاء صوتي أعلى الصفحة */
 function pwaCheckUpdate(){
