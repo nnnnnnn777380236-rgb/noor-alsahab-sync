@@ -545,6 +545,7 @@ function confirmPageHtml(order) {
 /* ---------- public download page + customer app ---------- */
 let APP_DATA=null; try{ APP_DATA=require('./app-data.js'); }catch(e){}
 let MAIN_DATA=null; try{ MAIN_DATA=require('./main-data.js'); }catch(e){}
+let OTA_DATA=null; try{ OTA_DATA=require('./ota-data.js'); }catch(e){}
 function mainPageHtml(){
   const v=MAIN_DATA?MAIN_DATA.version:'3.37';
   const mb=MAIN_DATA?(MAIN_DATA.size/1048576).toFixed(1):'1.1';
@@ -641,6 +642,21 @@ const server = http.createServer(async (req, res) => {
         size: MAIN_DATA ? MAIN_DATA.size : null, sha256: MAIN_DATA ? MAIN_DATA.sha256 : null,
         downloadUrl: '/download/main.apk', pageUrl: '/main',
         notes: MAIN_DATA ? (MAIN_DATA.notes || '') : '' });
+    }
+    /* OTA UI bundles: apps load latest interface on entry, cache offline */
+    const otaMatch = p.match(/^\/ota\/(main|customer)\.(json|html)$/);
+    if (otaMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+      const b = OTA_DATA && OTA_DATA[otaMatch[1]];
+      if (!b) return send(res, 404, { ok: false, error: 'OTA غير متوفر' });
+      if (otaMatch[2] === 'json') {
+        return send(res, 200, { ok: true, app: otaMatch[1], otaVersion: b.otaVersion,
+          size: b.size, sha256: b.sha256, notes: b.notes || '',
+          bundleUrl: '/ota/' + otaMatch[1] + '.html' });
+      }
+      const buf = Buffer.from(b.parts.join(''), 'base64');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': buf.length, 'Cache-Control': 'no-cache' });
+      return res.end(req.method === 'HEAD' ? '' : buf);
     }
     if ((p === '/main' || p === '/download/main') && (req.method === 'GET' || req.method === 'HEAD')) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
