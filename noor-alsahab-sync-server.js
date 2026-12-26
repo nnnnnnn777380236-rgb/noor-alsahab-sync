@@ -342,6 +342,21 @@ function send(res, code, obj) {
   });
   res.end(body);
 }
+function sendVersion(req, res, obj) {
+  const body = JSON.stringify(obj);
+  const etag = '"' + require('crypto').createHash('sha1').update(body).digest('hex') + '"';
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Admin-Key,X-Phone',
+    'Cache-Control': 'public, max-age=30, stale-while-revalidate=120',
+    'ETag': etag
+  };
+  if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
+  res.writeHead(200, headers);
+  res.end(body);
+}
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
@@ -612,14 +627,14 @@ const server = http.createServer(async (req, res) => {
       return res.end(req.method === 'HEAD' ? '' : downloadPageHtml());
     }
     if (p === '/api/customer-version' && req.method === 'GET') {
-      return send(res, 200, { ok: true, app: 'customer', version: APP_DATA ? APP_DATA.version : null,
+      return sendVersion(req, res, { ok: true, app: 'customer', version: APP_DATA ? APP_DATA.version : null,
         versionCode: APP_DATA ? (APP_DATA.versionCode || null) : null,
         size: APP_DATA ? APP_DATA.size : null, sha256: APP_DATA ? APP_DATA.sha256 : null,
         downloadUrl: '/download/noor-alsahab-customer.apk', pageUrl: '/download',
         notes: APP_DATA ? (APP_DATA.notes || '') : '' });
     }
     if ((p === '/api/version' || p === '/api/main-version') && req.method === 'GET') {
-      return send(res, 200, { ok: true, app: 'main', version: MAIN_DATA ? MAIN_DATA.version : null,
+      return sendVersion(req, res, { ok: true, app: 'main', version: MAIN_DATA ? MAIN_DATA.version : null,
         versionCode: MAIN_DATA ? (MAIN_DATA.versionCode || null) : null,
         size: MAIN_DATA ? MAIN_DATA.size : null, sha256: MAIN_DATA ? MAIN_DATA.sha256 : null,
         downloadUrl: '/download/main.apk', pageUrl: '/main',

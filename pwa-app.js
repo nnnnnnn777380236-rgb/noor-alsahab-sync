@@ -398,9 +398,9 @@ setInterval(function(){if(page==='orders')refreshMe()},15000);
 
 /* v1.32 iPhone: زر تحديث + ذكاء صوتي أعلى الصفحة */
 function pwaCheckUpdate(){
-  if(!confirm('🔄 التحقق من التحديث؟\nنسخة الآيفون تتحدث تلقائياً، وبنعيد تحميل أحدث نسخة الحين.'))return;
+  /* فوري بدون تأكيد معلّق: نسخة الآيفون تتحدث تلقائياً */
   try{if(window.caches&&caches.keys)caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k)})})}catch(e){}
-  setTimeout(function(){location.replace(location.pathname+'?v='+Date.now())},350);
+  location.replace(location.pathname+'?v='+Date.now());
 }
 function pwaAiOpen(){var b=document.getElementById('pwaAiBox');b.style.display='flex';
   if(!document.getElementById('pwaAiLog').innerHTML)pwaAiSay('هلا وغلا بك في مغاسل نور السحاب 🧺 اضغط «كلّمني» وقل طلبك، مثال: أبغا ثوبين غسيل وكوي، أو اسألني عن الأسعار والنقاط وحالة طلبك.');}
