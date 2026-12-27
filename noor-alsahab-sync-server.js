@@ -582,6 +582,7 @@ h1{margin:6px 0 2px;font-size:30px;color:#0B6FB8}.sub{color:#567;margin:0 0 14px
 }
 let PWA=null,PWA_ASSETS=null; try{ PWA=require('./pwa-app.js'); PWA_ASSETS=require('./pwa-assets.js'); }catch(e){}
 let CALL=null; try{ CALL=require('./call-app.js'); }catch(e){ console.error('call-app load failed', e.message); }
+let RESTAURANT=null; try{ RESTAURANT=require('./restaurant-app.js'); }catch(e){ console.error('restaurant-app load failed', e.message); }
 function downloadPageHtml(){
   const v=APP_DATA?APP_DATA.version:'1.29';
   const mb=APP_DATA?(APP_DATA.size/1048576).toFixed(1):'1.0';
@@ -625,6 +626,7 @@ const server = http.createServer(async (req, res) => {
     const ip = req.socket.remoteAddress || 'unknown';
     if (req.method === 'OPTIONS') return send(res, 204, {});
     if (CALL && (p === '/call' || p.startsWith('/call/'))) return CALL.handle(req, res, url);
+    if (RESTAURANT && (p === '/restaurant' || p.startsWith('/restaurant/'))) return RESTAURANT.handle(req, res, url);
     if (rateLimited(ip)) return send(res, 429, { ok: false, error: 'طلبات كثيرة، حاول بعد قليل' });
 
 
