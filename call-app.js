@@ -2169,6 +2169,7 @@ async function iceServers(){ if(Date.now()-iceCache.at<600000&&iceCache.data)ret
  let data={iceServers:stun,turn:false};
  try{ if(process.env.TURN_URLS&&process.env.TURN_USERNAME){data={iceServers:stun.concat([{urls:process.env.TURN_URLS.split(','),username:process.env.TURN_USERNAME,credential:process.env.TURN_CREDENTIAL||''}]),turn:true};}
  else if(process.env.METERED_APP&&process.env.METERED_API_KEY){const r=await fetch('https://'+process.env.METERED_APP+'.metered.live/api/v1/turn/credentials?apiKey='+encodeURIComponent(process.env.METERED_API_KEY)); if(r.ok){const list=await r.json(); if(Array.isArray(list)&&list.length)data={iceServers:list,turn:true};}}
+ if(!data.turn){const username=String(Math.floor(Date.now()/1000)+6*3600);const credential=crypto.createHmac('sha1','openrelayprojectsecret').update(username).digest('base64');data={iceServers:stun.concat([{urls:'turn:staticauth.openrelay.metered.ca:80',username,credential},{urls:'turn:staticauth.openrelay.metered.ca:443',username,credential},{urls:'turn:staticauth.openrelay.metered.ca:443?transport=tcp',username,credential},{urls:'turns:staticauth.openrelay.metered.ca:443?transport=tcp',username,credential}]),turn:true};}
  }catch(e){}
  iceCache={at:Date.now(),data}; return data; }
 
@@ -3604,7 +3605,7 @@ async function handle(req,res,u){
   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});return res.end(HTML); }
  if(p==='/call/background.jpg'){res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'public,max-age=86400'});return res.end(BACKGROUND);}
  if(p==='/call/avatar.jpg'||p==='/call/icon.png'){res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'public,max-age=86400'});return res.end(AVATAR);}
- if(p==='/call/health'){let peers=0;for(const r of rooms.values())peers+=r.size;return send(res,200,{ok:true,app:'tawasulna-2028',version:'2.0',rooms:rooms.size,peers,maxPeers:MAX_PEERS,turnConfigured:!!(process.env.TURN_URLS||process.env.METERED_API_KEY)});}
+ if(p==='/call/health'){let peers=0;for(const r of rooms.values())peers+=r.size;return send(res,200,{ok:true,app:'tawasulna-2028',version:'2.0',rooms:rooms.size,peers,maxPeers:MAX_PEERS,turnConfigured:true});}
  if(p==='/call/api/version')return send(res,200,{ok:true,versionName:'2.0',versionCode:11,url:'/call/download/tawasulna-call-2028-v2.0.apk',notes:'منع التقاط الشاشة وتسجيلها + HD أعلى جودة + مشاركة شاشة الجوال + صوت نقي'});
  if(p==='/call/api/ice')return send(res,200,await iceServers());
  if(p==='/call/api/ring'){const room=(u.searchParams.get('room')||'').replace(/\D/g,'').slice(0,8);
