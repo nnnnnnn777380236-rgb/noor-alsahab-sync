@@ -113,6 +113,7 @@ function normalizeDb(d) {
   d.customers = (d.customers && typeof d.customers === 'object' && !Array.isArray(d.customers)) ? d.customers : {};
   d.orders = Array.isArray(d.orders) ? d.orders : [];
   d.messages = Array.isArray(d.messages) ? d.messages : [];
+  d.chatMessages = Array.isArray(d.chatMessages) ? d.chatMessages : [];
   d.driverLocations = (d.driverLocations && typeof d.driverLocations === 'object') ? d.driverLocations : {};
   d.verifications = Array.isArray(d.verifications) ? d.verifications : [];
   d.seq = d.seq || 1; d.bagSeq = d.bagSeq || 25;
@@ -121,7 +122,7 @@ function normalizeDb(d) {
   return d;
 }
 function emptyDb() {
-  return { config: null, configVersion: 0, customers: {}, orders: [], messages: [], driverLocations: {}, verifications: [], seq: 1, bagSeq: 25, mainBackup: null, mainBackupArchive: [] };
+  return { config: null, configVersion: 0, customers: {}, orders: [], messages: [], chatMessages: [], driverLocations: {}, verifications: [], seq: 1, bagSeq: 25, mainBackup: null, mainBackupArchive: [] };
 }
 function load() {
   try {
@@ -260,6 +261,38 @@ function loyaltyCfg() {
 }
 function freshDriverLocation(){ const list=Object.values(db.driverLocations||{}).filter(l=>l&&l.sharing&&l.lat&&l.lng); list.sort((a,b)=>String(b.ts).localeCompare(String(a.ts))); const l=list[0]; if(!l) return null; if(Date.now()-Date.parse(l.ts)>10*60*1000) return null; return {lat:l.lat,lng:l.lng,ts:l.ts,driverName:l.driverName||'',sharing:true}; }
 function withDriverLocation(orders){ const fresh=freshDriverLocation(); return orders.map(o=>{ const c=Object.assign({},o); const active=!['تم التسليم','ملغي'].includes(c.status)&&c.trackingStage!=='تم التسليم'; if(active&&fresh&&(!c.driverLocation||!c.driverLocation.sharing||String(fresh.ts)>String(c.driverLocation.ts||''))) c.driverLocation=fresh; return c; }); }
+
+/* ---------- customer <-> driver chat (tied to an order) ---------- */
+function chatOrderFor(phone, orderId) {
+  if (orderId) return db.orders.find(o => o.id === orderId && o.phone === phone) || null;
+  const mine = db.orders.filter(o => o.phone === phone);
+  const active = mine.filter(o => !['تم التسليم','ملغي'].includes(o.status) && o.trackingStage !== 'تم التسليم');
+  return active[active.length - 1] || mine[mine.length - 1] || null;
+}
+function addChatMessage(phone, customerName, order, from, senderName, text) {
+  const m = { id: id('chat'), phone, customerName: str(customerName, 80),
+    orderId: order ? order.id : '', orderNo: order ? (order.no || '') : '',
+    from, senderName: str(senderName, 80), text: str(text, 1000).trim(),
+    ts: new Date().toISOString(), readByCustomer: from === 'customer', readByAdmin: from === 'driver' };
+  db.chatMessages.push(m);
+  if (db.chatMessages.length > 5000) db.chatMessages = db.chatMessages.slice(-5000);
+  saveNow();
+  return m;
+}
+function chatThreads() {
+  const map = {};
+  (db.chatMessages || []).forEach(m => {
+    const k = m.phone + '|' + (m.orderId || '');
+    if (!map[k]) map[k] = { phone: m.phone, customerName: m.customerName || '', orderId: m.orderId || '',
+      orderNo: m.orderNo || '', unread: 0, lastTs: m.ts, lastText: m.text };
+    const t = map[k];
+    if (m.customerName) t.customerName = m.customerName;
+    if (m.from === 'customer' && !m.readByAdmin) t.unread++;
+    t.lastTs = m.ts; t.lastText = m.text;
+  });
+  return Object.values(map).sort((a, b) => String(b.lastTs).localeCompare(String(a.lastTs)));
+}
+
 function publicCustomer(c) {
   return {
     phone: c.phone, name: c.name || '', code: c.code || '',
@@ -940,6 +973,34 @@ const server = http.createServer(async (req, res) => {
         return send(res, 201, { ok: true, order, customer: publicCustomer(c) });
       }
 
+
+      /* ---- مراسلة السائق: محادثة الزبون مع السائق على طلبه ---- */
+      if (p === '/api/customer/chat' && req.method === 'GET') {
+        const order = chatOrderFor(c.phone, str(url.searchParams.get('orderId'), 80));
+        const msgs = (db.chatMessages || []).filter(m => m.phone === c.phone &&
+          (!order || (m.orderId || '') === order.id)).slice(-200);
+        return send(res, 200, { ok: true, orderId: order ? order.id : '', orderNo: order ? order.no : '',
+          messages: msgs, unread: msgs.filter(m => m.from === 'driver' && !m.readByCustomer).length });
+      }
+      if (p === '/api/customer/chat' && req.method === 'POST') {
+        const text = str(body.text, 1000).trim();
+        if (!text) return send(res, 400, { ok: false, error: 'اكتب رسالة أولاً' });
+        const order = chatOrderFor(c.phone, str(body.orderId, 80));
+        if (!order) return send(res, 400, { ok: false, error: 'المراسلة تفتح بعد ما ترسل طلبك' });
+        const recent = (db.chatMessages || []).filter(m => m.phone === c.phone && m.from === 'customer' &&
+          Date.now() - Date.parse(m.ts) < 60000);
+        if (recent.length >= 20) return send(res, 429, { ok: false, error: 'رسائل كثيرة بسرعة — انتظر دقيقة' });
+        const m = addChatMessage(c.phone, c.name || body.name, order, 'customer', c.name || '', text);
+        return send(res, 201, { ok: true, message: m });
+      }
+      if (p === '/api/customer/chat/read' && req.method === 'POST') {
+        const oid = str(body.orderId, 80);
+        (db.chatMessages || []).forEach(m => { if (m.phone === c.phone && m.from === 'driver' &&
+          (!oid || (m.orderId || '') === oid)) m.readByCustomer = true; });
+        saveNow();
+        return send(res, 200, { ok: true });
+      }
+
       const custConfirmMatch = p.match(/^\/api\/customer\/orders\/([\w-]+)\/confirm$/);
       if (custConfirmMatch && req.method === 'POST') {
         const order = db.orders.find(o => o.id === custConfirmMatch[1] && o.phone === c.phone);
@@ -1279,6 +1340,32 @@ const server = http.createServer(async (req, res) => {
         saveNow();
         return send(res, 200, { ok: true, customer: publicCustomer(c) });
       }
+
+      /* ---- مراسلة السائق: رد الرئيسي/السائق على الزباين ---- */
+      if (p === '/api/admin/chat' && req.method === 'GET') {
+        const msgs = (db.chatMessages || []).slice(-500);
+        return send(res, 200, { ok: true, messages: msgs, threads: chatThreads(),
+          unread: msgs.filter(m => m.from === 'customer' && !m.readByAdmin).length });
+      }
+      if (p === '/api/admin/chat' && req.method === 'POST') {
+        const phone = normPhone(body.phone);
+        if (!validPhone(phone)) return send(res, 400, { ok: false, error: 'رقم الزبون غير صحيح' });
+        const text = str(body.text, 1000).trim();
+        if (!text) return send(res, 400, { ok: false, error: 'اكتب رسالة أولاً' });
+        const order = chatOrderFor(phone, str(body.orderId, 80));
+        const cust = db.customers[phone];
+        const m = addChatMessage(phone, (cust && cust.name) || (order && order.name) || '', order,
+          'driver', str(body.senderName, 80) || 'السائق', text);
+        return send(res, 201, { ok: true, message: m });
+      }
+      if (p === '/api/admin/chat/read' && req.method === 'POST') {
+        const phone = normPhone(body.phone); const oid = str(body.orderId, 80);
+        (db.chatMessages || []).forEach(m => { if (m.phone === phone && m.from === 'customer' &&
+          (!oid || (m.orderId || '') === oid)) m.readByAdmin = true; });
+        saveNow();
+        return send(res, 200, { ok: true });
+      }
+
       if (p === '/api/messages' && req.method === 'GET') {
         const since = url.searchParams.get('since') || '';
         let msgs = db.messages.slice();
