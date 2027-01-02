@@ -685,7 +685,7 @@ const server = http.createServer(async (req, res) => {
         notes: MAIN_DATA ? (MAIN_DATA.notes || '') : '' });
     }
     /* OTA UI bundles: apps load latest interface on entry, cache offline */
-    const otaMatch = p.match(/^\/ota\/(main|customer)\.(json|html)$/);
+    const otaMatch = p.match(/^\/ota\/(main|customer|restaurant-main|restaurant-menu|buffet-main|buffet-customer|yemen-game)\.(json|html)$/);
     if (otaMatch && (req.method === 'GET' || req.method === 'HEAD')) {
       const b = OTA_DATA && OTA_DATA[otaMatch[1]];
       if (!b) return send(res, 404, { ok: false, error: 'OTA غير متوفر' });
